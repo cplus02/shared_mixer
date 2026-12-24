@@ -430,7 +430,11 @@ sm_status sm_set_reverb_space(sm_mixer *m, const sm_reverb_space *s) {
     if (m->fault) return SM_ERR_FAULT;
     m->space(*s);
     // Echoes of the previous space may still be sounding: never shrink here.
-    m->quiet = std::max(m->quiet, m->quietWindow());
+    // A countdown already running must cover the longer gaps too.
+    if (const uint32_t window = m->quietWindow(); window > m->quiet) {
+        m->quiet = window;
+        if (m->roomHold) m->roomHold = window;
+    }
     return SM_OK;
 }
 

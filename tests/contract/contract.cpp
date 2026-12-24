@@ -873,6 +873,408 @@ void sound() {
         CHECK(energy(protectedAudio, rate, 2*rate) > 1e-6);
     }
 }
+
+// Reverb space contract, from docs/API.md and the public header only.
+struct Preset { U id; float room, decay, mix; };
+constexpr Preset presets[] = {
+    {SM_REVERB_SMALL_ROOM, 30, 0.51f, 0.37f}, {SM_REVERB_CHAMBER_HALL, 60, 1.2f, 0.38f},
+    {SM_REVERB_MEDIUM_HALL, 70, 1.98f, 0.41f}, {SM_REVERB_LARGE_HALL, 80, 3.0f, 0.44f}};
+
+sm_reverb_space space(float room, float decay) { return {SM_REVERB_VERSION, room, decay}; }
+sm_reverb_space space(const Preset &p) { return space(p.room, p.decay); }
+
+void useSpace(sm_mixer *m, const sm_reverb_space &s) {
+    CHECK(sm_set_reverb_space(m, &s) == SM_OK);
+}
+
+// A space set before sm_reset applies from the first frame.
+Mixer openSpace(U rate, const sm_settings &s, const sm_reverb_space &room) {
+    auto p = open(rate, s);
+    useSpace(p.get(), room);
+    CHECK(sm_reset(p.get()) == SM_OK);
+    return p;
+}
+
+sm_settings wetOnly() {
+    auto s = flat;
+    s.reverb_mix = 1;
+    return s;
+}
+
+void presetTable() {
+    CHECK(SM_REVERB_VERSION == 1);
+    CHECK(SM_REVERB_SMALL_ROOM == 0 && SM_REVERB_CHAMBER_HALL == 1);
+    CHECK(SM_REVERB_MEDIUM_HALL == 2 && SM_REVERB_LARGE_HALL == 3);
+    const sm_reverb_space initial = SM_REVERB_SPACE_DEFAULT;
+    CHECK(initial.version == 1 && initial.room_ms == 80 && initial.decay_s == 3);
+    for (const Preset &preset : presets) {
+        auto s = space(0, 0);
+        s.version = 0;
+        float mix = -1;
+        CHECK(sm_reverb_preset(preset.id, &s, &mix) == SM_OK);
+        CHECK(s.version == SM_REVERB_VERSION && s.room_ms == preset.room);
+        CHECK(s.decay_s == preset.decay && mix == preset.mix);
+    }
+    sm_reverb_space s = {7, 8, 9};
+    float mix = 10;
+    for (U id : {4u, UINT32_MAX})
+        CHECK(sm_reverb_preset(id, &s, &mix) == SM_ERR_ARGUMENT);
+    CHECK(sm_reverb_preset(0, nullptr, &mix) == SM_ERR_ARGUMENT);
+    CHECK(sm_reverb_preset(0, &s, nullptr) == SM_ERR_ARGUMENT);
+    CHECK(sm_reverb_preset(0, nullptr, nullptr) == SM_ERR_ARGUMENT);
+    CHECK(s.version == 7 && s.room_ms == 8 && s.decay_s == 9 && mix == 10);
+}
+
+void spaceErrors() {
+    const auto good = space(60, 1.2f);
+    for (U bypass : {0u, 1u}) {
+        auto p = open(48000, wetOnly(), bypass);
+        auto m = p.get();
+        for (bool draining : {false, true}) {
+            Stream run(p, 64);
+            if (draining) {
+                run.push(PCM(2*64, 0.1f));
+                run.step(nullptr, 1);
+                rejected(m);
+            }
+            auto stale = space(nanSample, nanSample);
+            CHECK(sm_set_reverb_space(nullptr, &good) == SM_ERR_ARGUMENT);
+            CHECK(sm_set_reverb_space(nullptr, &stale) == SM_ERR_ARGUMENT);
+            CHECK(sm_set_reverb_space(nullptr, nullptr) == SM_ERR_ARGUMENT);
+            CHECK(sm_set_reverb_space(m, nullptr) == SM_ERR_ARGUMENT);
+            for (U version : {0u, 2u, UINT32_MAX}) {
+                stale.version = version;
+                CHECK(sm_set_reverb_space(m, &stale) == SM_ERR_VERSION);
+                auto valid = good;
+                valid.version = version;
+                CHECK(sm_set_reverb_space(m, &valid) == SM_ERR_VERSION);
+            }
+            for (bool size : {true, false}) {
+                auto s = good;
+                float &field = size ? s.room_ms : s.decay_s;
+                const float low = size ? 10.f : 0.3f, high = size ? 200.f : 4.f;
+                for (float x : {nanSample, inf, -inf, std::nextafter(low, -inf),
+                                std::nextafter(high, inf)}) {
+                    field = x;
+                    CHECK(sm_set_reverb_space(m, &s) == SM_ERR_ARGUMENT);
+                }
+                for (float x : {low, high}) {
+                    field = x;
+                    useSpace(m, s);
+                }
+            }
+            CHECK(sm_reset(m) == SM_OK);
+        }
+    }
+}
+
+// Rejected calls leave the sound, the drain length and the accepted space alone.
+void rejectedSpaces(U rate) {
+    const auto input = tone(rate, rate/10);
+    auto render = [&](bool poke) {
+        auto p = openSpace(rate, wetOnly(), space(presets[2]));
+        auto m = p.get();
+        auto reject = [&] {
+            if (!poke) return;
+            // Each carries a very different size or decay next to the bad value.
+            for (auto s : {space(10, nanSample), space(10, 5), space(201, 0.3f),
+                           space(nanSample, 0.3f)})
+                CHECK(sm_set_reverb_space(m, &s) == SM_ERR_ARGUMENT);
+            auto stale = space(10, 0.3f);
+            stale.version = 2;
+            CHECK(sm_set_reverb_space(m, &stale) == SM_ERR_VERSION);
+            CHECK(sm_set_reverb_space(m, nullptr) == SM_ERR_ARGUMENT);
+            CHECK(sm_set_reverb_space(nullptr, &stale) == SM_ERR_ARGUMENT);
+        };
+        Stream run(p, 333, alternating);
+        reject();
+        run.push(input);
+        reject();
+        run.push(input);
+        drainFrames(run, rate/100);
+        reject();
+        drainRest(run, 2*input.size());
+        reject();
+        CHECK(sm_reset(m) == SM_OK);
+        Stream again(p);
+        again.push(input);
+        again.finish();
+        run.output.insert(run.output.end(), again.output.begin(), again.output.end());
+        return run.output;
+    };
+    same(render(false), render(true));
+}
+
+// With reverb_mix 0 no space is audible; full bypass accepts and ignores it.
+void silentSpaces(U rate) {
+    auto dry = effects();
+    dry.reverb_mix = 0;
+    const auto input = tone(rate, rate/10);
+    for (U bypass : {0u, 1u}) {
+        auto render = [&](bool change) {
+            auto p = open(rate, dry, bypass);
+            Stream run(p, 333, alternating);
+            auto pick = [&](float room, float decay) {
+                if (change) useSpace(p.get(), space(room, decay));
+            };
+            pick(10, 0.3f);
+            run.push(input);
+            pick(200, 4);
+            run.push(PCM(input.begin(), input.begin()+2*(rate/200)));
+            pick(30, 0.51f);
+            run.push(input);
+            const size_t start = run.output.size();
+            if (!bypass) drainFrames(run, rate/1000);
+            pick(200, 4);
+            drainRest(run, start);
+            return run.output;
+        };
+        same(render(false), render(true));
+    }
+}
+
+// sm_reset at any moment equals a new instance given the last accepted space.
+void resetSpaces(U rate) {
+    const auto a = space(presets[0]), b = space(200, 1.2f), c = space(10, 0.3f);
+    const auto input = tone(rate, rate/20);
+    auto render = [&](const Mixer &p) {
+        Stream run(p, 333, alternating);
+        run.push(input);
+        run.finish();
+        return run.output;
+    };
+    const PCM fromB = render(openSpace(rate, effects(), b));
+    const PCM fromC = render(openSpace(rate, effects(), c));
+    CHECK(fromB != fromC && fromB != render(open(rate, effects())));
+    const PCM fade(input.begin(), input.begin()+2*(rate/200)); // 5 ms of a 20 ms fade
+    enum Moment { steady, fading, changedAgain, draining };
+    for (Moment moment : {steady, fading, changedAgain, draining}) {
+        auto p = openSpace(rate, effects(), a);
+        Stream dirty(p, 64);
+        dirty.push(input);
+        if (moment == draining) drainFrames(dirty, rate/200);
+        useSpace(p.get(), b);
+        if (moment == steady) dirty.push(input);
+        if (moment == fading || moment == changedAgain) dirty.push(fade);
+        if (moment == draining) drainFrames(dirty, rate/200);
+        if (moment == changedAgain) {
+            useSpace(p.get(), c);
+            dirty.push(fade);
+        }
+        CHECK(sm_reset(p.get()) == SM_OK);
+        same(moment == changedAgain ? fromC : fromB, render(p));
+    }
+}
+
+void chunkedSpaces(U rate) {
+    const auto input = tone(rate, rate/20);
+    const PCM brief(input.begin(), input.begin()+2*(rate/200));
+    auto render = [&](U block, Layout layout) {
+        auto p = openSpace(rate, effects(), space(presets[0]));
+        Stream run(p, block, layout);
+        run.push(input);
+        useSpace(p.get(), space(presets[3]));
+        run.push(brief);
+        useSpace(p.get(), space(200, 0.3f)); // waits for the running fade
+        run.push(brief);
+        useSpace(p.get(), space(10, 0.3f));
+        run.push(input);
+        const size_t start = run.output.size();
+        drainFrames(run, rate/200);
+        useSpace(p.get(), space(200, 1.2f));
+        drainFrames(run, rate/200);
+        useSpace(p.get(), space(presets[1]));
+        drainFrames(run, rate/50);
+        useSpace(p.get(), space(120, 0.6f));
+        drainRest(run, start);
+        return run.output;
+    };
+    const PCM reference = render(4096, interleaved);
+    same(reference, render(1, planar));
+    same(reference, render(64, alternating));
+    same(reference, render(333, interleaved));
+}
+
+float peakFrom(const PCM &x, size_t begin) {
+    float highest = 0;
+    for (size_t i = begin; i < x.size(); ++i) highest = std::max(highest, std::abs(x[i]));
+    return highest;
+}
+
+// Same method and threshold as tails(), per space. A finished drain stays finished.
+void spaceTails(U rate) {
+    const PCM impulse = {0.5f, 0};
+    const sm_reverb_space spaces[] = {space(presets[0]), space(presets[1]), space(presets[2]),
+        space(presets[3]), space(10, 0.3f), space(10, 4), space(200, 0.3f), space(200, 4)};
+    for (const auto &room : spaces) {
+        auto p = openSpace(rate, wetOnly(), room), q = openSpace(rate, wetOnly(), room);
+        Stream end(p, 333, alternating), zeros(q);
+        end.push(impulse);
+        end.finish();
+        const size_t limit = size_t(end.delay)+end.tail;
+        zeros.push(impulse);
+        zeros.push(PCM(2*(limit+rate))); // past the hard limit, to see what it cuts
+        bounded(zeros.output);
+        CHECK(end.output.size() <= zeros.output.size());
+        CHECK(std::equal(end.output.begin(), end.output.end(), zeros.output.begin()));
+        const size_t drained = end.output.size()/2-1;
+        const float omitted = peakFrom(zeros.output, end.output.size());
+        std::printf("%u Hz space %g/%g drained=%zu %s peak=%g\n", rate, room.room_ms, room.decay_s,
+            drained, drained == limit ? "at D+T, residual" : "omitted", omitted);
+        CHECK(drained <= limit);
+        if (drained < limit) CHECK(omitted <= 1e-5f);
+
+        const size_t finished = end.output.size();
+        for (const Preset &preset : presets) {
+            useSpace(p.get(), space(preset));
+            CHECK(end.step(nullptr, end.block) && end.output.size() == finished);
+        }
+        useSpace(p.get(), space(200, 4));
+        CHECK(end.step(nullptr, end.block) && end.output.size() == finished);
+    }
+}
+
+// Moving to a larger space during drain re-reads older, louder echoes after a
+// longer gap. The running quiet countdown must cover it. Explicit silence with
+// the same change is the reference.
+void grownTails(U rate) {
+    const PCM impulse = {0.5f, 0};
+    const auto small = space(10, 0.3f), large = space(200, 4);
+    size_t unchanged; // only places the changes near the end of the small drain
+    {
+        auto p = openSpace(rate, wetOnly(), small);
+        Stream run(p);
+        run.push(impulse);
+        run.finish();
+        unchanged = run.output.size()/2-1;
+    }
+    float worst = 0;
+    for (U early : {1u, rate/200, rate/100, rate/50, rate/20, rate/10}) {
+        const U cut = U(unchanged)-early;
+        auto p = openSpace(rate, wetOnly(), small), q = openSpace(rate, wetOnly(), small);
+        Stream end(p, 333, alternating), zeros(q);
+        end.push(impulse);
+        drainFrames(end, cut);
+        useSpace(p.get(), large);
+        drainRest(end, 2);
+        const size_t limit = size_t(end.delay)+end.tail;
+        zeros.push(impulse);
+        zeros.push(PCM(2*size_t(cut)));
+        useSpace(q.get(), large);
+        zeros.push(PCM(2*(limit+rate-cut)));
+        CHECK(end.output.size() <= zeros.output.size());
+        CHECK(std::equal(end.output.begin(), end.output.end(), zeros.output.begin()));
+        if (end.output.size()/2-1 < limit)
+            worst = std::max(worst, peakFrom(zeros.output, end.output.size()));
+    }
+    std::printf("%u Hz grown space omitted peak=%g\n", rate, worst);
+    CHECK(worst <= 1e-5f);
+}
+
+// Schroeder backward integration with a T30 line fit (-5 to -35 dB), as in ISO 3382.
+double decayTime(U rate, const PCM &x) {
+    std::vector<double> remaining(x.size()/2);
+    double sum = 0;
+    for (size_t i = remaining.size(); i--;) {
+        sum += double(x[2*i])*x[2*i] + double(x[2*i+1])*x[2*i+1];
+        remaining[i] = sum;
+    }
+    CHECK(sum > 0);
+    double n = 0, st = 0, sy = 0, stt = 0, sty = 0;
+    bool reached = false;
+    for (size_t i = 0; i < remaining.size(); ++i) {
+        const double db = 10*std::log10(remaining[i]/sum), t = double(i)/rate;
+        if (db > -5) continue;
+        if (db < -35) { reached = true; break; }
+        n += 1; st += t; sy += db; stt += t*t; sty += t*db;
+    }
+    CHECK(reached && n > 1);
+    return -60*(n*stt - st*st)/(n*sty - st*sy);
+}
+
+void customDecay(U rate) {
+    double previous = 0;
+    for (float nominal : {0.6f, 1.2f, 2.4f}) {
+        auto p = openSpace(rate, wetOnly(), space(60, nominal));
+        Stream run(p);
+        run.push({0.5f, 0});
+        run.push(PCM(2*size_t(rate*(2*nominal+0.5))));
+        const double measured = decayTime(rate, run.output);
+        std::printf("%u Hz decay %g measured %.3f s (%.2f)\n", rate, nominal, measured,
+            measured/nominal);
+        CHECK(measured > previous);
+        CHECK(measured >= 0.75*nominal && measured <= 1.1*nominal);
+        previous = measured;
+    }
+}
+
+// Peak third difference. Its gain |2 sin(pi f/fs)|^3 is below -80 dB for the
+// 200 Hz programme (under 2e-5) but -12 dB or more from 5 kHz up, so what is
+// left is the high frequency burst of a click.
+double clickPeak(const PCM &x, size_t begin, size_t end) {
+    double highest = 0;
+    for (size_t i = begin; i < end; ++i)
+        highest = std::max(highest,
+            std::abs(double(x.at(i)) - 3.0*x.at(i-2) + 3.0*x.at(i-4) - x.at(i-6)));
+    return highest;
+}
+
+void clickFreeSpaces(U rate) {
+    const U warm = rate, window = rate*60/1000, fade = rate/50;
+    const auto input = tone(rate, warm+window, 200);
+    const auto split = input.begin()+2*size_t(warm);
+    const PCM head(input.begin(), split), rest(split, input.end());
+    std::vector<PCM> steady;
+    for (const Preset &preset : presets) {
+        auto p = openSpace(rate, wetOnly(), space(preset));
+        Stream run(p);
+        run.push(input);
+        steady.push_back(run.output);
+    }
+    const size_t at = 2*size_t(warm), end = at+2*size_t(window), before = at-2*size_t(rate/10);
+    double worst = 0, weakest = std::numeric_limits<double>::infinity();
+    for (U from = 0; from < 4; ++from) for (U to = 0; to < 4; ++to) {
+        if (from == to) continue;
+        auto p = openSpace(rate, wetOnly(), space(presets[from]));
+        Stream run(p, 333, alternating);
+        run.push(head);
+        useSpace(p.get(), space(presets[to]));
+        run.push(rest);
+        double level = 0;
+        for (size_t i = before; i < at; ++i)
+            level = std::max({level, std::abs(double(steady[from][i])),
+                              std::abs(double(steady[to][i]))});
+        // A linear crossfade over N samples between outputs within +-A bends the
+        // slope by at most 2A/N at each end. The fade runs inside a feedback
+        // network with several delay stages, so allow four times that.
+        const double limit = clickPeak(steady[from], before, at) + 8*level/fade;
+        const double switched = clickPeak(run.output, at, end);
+        // Control: the same two steady outputs joined with no fade at all.
+        PCM jump = steady[from];
+        std::copy(steady[to].begin()+at, steady[to].end(), jump.begin()+at);
+        const double jumped = clickPeak(jump, at, end);
+        worst = std::max(worst, switched/limit);
+        weakest = std::min(weakest, jumped/limit);
+        CHECK(switched <= limit);
+        CHECK(jumped > limit);
+    }
+    std::printf("%u Hz space switch / limit %.3g, hard cut / limit %.3g\n", rate, worst, weakest);
+}
+
+void reverb() {
+    presetTable();
+    spaceErrors();
+    for (U rate : rates) {
+        rejectedSpaces(rate);
+        silentSpaces(rate);
+        resetSpaces(rate);
+        chunkedSpaces(rate);
+        spaceTails(rate);
+        grownTails(rate);
+        customDecay(rate);
+        clickFreeSpaces(rate);
+    }
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -881,5 +1283,6 @@ int main(int argc, char **argv) {
     else if (!std::strcmp(argv[1], "bypass")) bypass();
     else if (!std::strcmp(argv[1], "streaming")) streaming();
     else if (!std::strcmp(argv[1], "sound")) sound();
+    else if (!std::strcmp(argv[1], "reverb")) reverb();
     else return 2;
 }
