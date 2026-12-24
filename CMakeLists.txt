@@ -19,7 +19,7 @@ endforeach()
 
 if(BUILD_TESTING)
     add_subdirectory(tests/upstream)
-    foreach(suite IN ITEMS contract runtime)
+    foreach(suite IN ITEMS contract runtime fuzz)
         if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${suite}/CMakeLists.txt")
             add_subdirectory(tests/${suite})
         endif()

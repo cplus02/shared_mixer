@@ -1,0 +1,11 @@
+add_executable(sm_fuzz fuzz.cpp)
+target_compile_features(sm_fuzz PRIVATE cxx_std_17)
+target_link_libraries(sm_fuzz PRIVATE shared_mixer)
+# Contraction would change generated values, and so the sequences, between platforms.
+if(MSVC)
+    target_compile_options(sm_fuzz PRIVATE /fp:strict)
+else()
+    target_compile_options(sm_fuzz PRIVATE -ffp-contract=off)
+endif()
+add_test(NAME sm_fuzz COMMAND sm_fuzz)
+set_tests_properties(sm_fuzz PROPERTIES TIMEOUT 180)
