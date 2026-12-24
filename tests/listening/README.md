@@ -16,6 +16,8 @@ bash tests/listening/run.sh ~/Downloads/tracker-modules-complex/01-pinball-dream
 
 目的：殘響比例依音場種類而定。每種音場有三個強度，由聽者挑。這是公開標示的調校，不是盲聽。
 
+第三輪已定案（2026-12-24）：四種音場一律採用 mid。腳本保留供日後調校。
+
 在 shared_mixer 根目錄執行（macOS、CMake、C++ 編譯器、FFmpeg、shasum；模組另需 openmpt123，MIDI 另需 FluidSynth）：
 
 ```sh
@@ -26,14 +28,14 @@ SOUNDFONT=~/Downloads/TimGM6mb.sf2 bash tests/listening/reverb.sh ~/Downloads/ch
 
 三個強度欄是 `MIX`（其餘殘響參數用上游預設）：
 
-| 音場 | `roomMs` | `rt20` | light | mid | strong |
-|---|---|---|---|---|---|
-| small | 30 | 0.17 | 0.30 | 0.37 | 0.46 |
-| medium | 60 | 0.40 | 0.30 | 0.38 | 0.46 |
-| midhall | 70 | 0.66 | 0.33 | 0.41 | 0.49 |
-| hall（現有預設的空間） | 80 | 1.00 | 0.35 | 0.44 | 0.52 |
+| 音場 | 正式名稱 | `roomMs` | `rt20` | light | mid | strong |
+|---|---|---|---|---|---|---|
+| small | 小房間 | 30 | 0.17 | 0.30 | 0.37 | 0.46 |
+| medium | 室內廳 | 60 | 0.40 | 0.30 | 0.38 | 0.46 |
+| midhall | 中型廳 | 70 | 0.66 | 0.33 | 0.41 | 0.49 |
+| hall（現有預設的空間） | 大廳 | 80 | 1.00 | 0.35 | 0.44 | 0.52 |
 
-這些參數是候選，不是產品設定。
+mid 欄是各[正式音場](../../docs/API.md#殘響音場)的建議比例。light 與 strong 只供試聽，不是產品設定。
 
 `reverb_measure.cpp` 量測各組參數的 RT60，以及全濕相對原音的響度差。用法是 `reverb_measure ROOM_MS RT20 [ROOM_MS RT20 ...]`。第一個參數加 `--c80`，改印各比例原音／殘響混合的清晰度 C80，以及純殘響的 C80。編譯指令見檔頭。
 

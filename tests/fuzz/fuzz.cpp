@@ -92,6 +92,19 @@ sm_settings validSettings(Rng &r) {
     return s;
 }
 
+// About half presets, the rest custom, endpoints included.
+sm_reverb_space validSpace(Rng &r) {
+    sm_reverb_space s = SM_REVERB_SPACE_DEFAULT;
+    if (r.one(2)) {
+        float mix;
+        CHECK(sm_reverb_preset(r.below(4), &s, &mix) == SM_OK, "preset status");
+    } else {
+        s.room_ms = field(r, 10, 200, 80);
+        s.decay_s = field(r, 0.3f, 4, 3);
+    }
+    return s;
+}
+
 float outside(Rng &r, float low, float high) {
     switch (r.below(7)) {
     case 0: return nanValue;
@@ -104,8 +117,8 @@ float outside(Rng &r, float low, float high) {
     }
 }
 
-enum Kind { process, settings, badSettings, loudness, badLoudness, reset,
-    drainPart, drainUpdate, drainAll };
+enum Kind { process, settings, badSettings, loudness, badLoudness, space, badSpace, reset,
+    drainPart, drainUpdate, drainSpace, drainAll };
 
 struct Event {
     Kind kind;
@@ -114,7 +127,8 @@ struct Event {
     bool null = false;
     float measured = 0, target = -18;
     sm_status expected = SM_OK;
-    U frames = 0; // drainPart, drainUpdate: frames to drain first
+    sm_reverb_space room = SM_REVERB_SPACE_DEFAULT; // space, badSpace, drainSpace
+    U frames = 0; // drainPart, drainUpdate, drainSpace: frames to drain first
     bool update = false; // settings, badSettings: A uses sm_update_settings
 };
 
@@ -153,6 +167,25 @@ Event makeEvent(Rng &r, Kind kind, U maxProcess) {
             const float high = i < 10 ? 12.f : i == 10 ? 1.f : 2.f;
             x = outside(r, low, high);
         }
+    } else if (kind == space || kind == drainSpace) {
+        e.room = validSpace(r);
+    } else if (kind == badSpace) {
+        // A rejected space otherwise differs from the current one.
+        e.room = validSpace(r);
+        e.expected = SM_ERR_ARGUMENT;
+        const U what = r.below(8);
+        if (what == 0) {
+            e.null = true;
+        } else if (what == 1) {
+            const U versions[] = {0, 2, UINT32_MAX};
+            e.room.version = versions[r.below(3)];
+            if (r.one(2)) e.room.decay_s = nanValue;
+            e.expected = SM_ERR_VERSION;
+        } else if (r.one(2)) {
+            e.room.room_ms = outside(r, 10, 200);
+        } else {
+            e.room.decay_s = outside(r, 0.3f, 4);
+        }
     } else if (kind == loudness) {
         validLoudness(r, e.measured, e.target);
     } else if (kind == badLoudness) {
@@ -186,17 +219,18 @@ Case generate(Rng &r) {
     U processes = 0;
     for (Kind &k : kinds) {
         const U x = r.below(100);
-        k = x < 40 ? process : x < 55 ? settings : x < 67 ? badSettings :
-            x < 79 ? loudness : x < 90 ? badLoudness : reset;
+        k = x < 38 ? process : x < 50 ? settings : x < 60 ? badSettings :
+            x < 70 ? loudness : x < 79 ? badLoudness : x < 86 ? space :
+            x < 90 ? badSpace : reset;
         processes += k == process;
     }
     const U maxProcess = 2*total/std::max(processes, 1u);
     for (Kind k : kinds) c.events.push_back(makeEvent(r, k, maxProcess));
-    // Retarget while the tail rings: drain a little, then update the settings.
+    // Retarget while the tail rings: drain a little, then update the settings or space.
     const auto updates = [&] {
         if (r.one(2)) return;
-        for (U n = r.between(1, 3); n; --n) {
-            Event e = makeEvent(r, drainUpdate, maxProcess);
+        for (U n = r.between(2, 6); n; --n) {
+            Event e = makeEvent(r, r.one(2) ? drainSpace : drainUpdate, maxProcess);
             const U x = r.below(3);
             e.frames = !x ? 1 : x == 1 ? r.between(2, c.rate/200) : // within the delay
                 r.between(1000, 8000);
@@ -211,6 +245,7 @@ Case generate(Rng &r) {
         c.events.push_back(part);
         c.events.push_back(makeEvent(r, reset, maxProcess));
         if (r.one(2)) c.events.push_back(makeEvent(r, settings, maxProcess));
+        if (r.one(2)) c.events.push_back(makeEvent(r, space, maxProcess));
         c.events.push_back(makeEvent(r, process, maxProcess));
     }
     updates();
@@ -289,9 +324,12 @@ struct Instance {
         const Event bad = makeEvent(r, badSettings, 1);
         CHECK(sm_update_settings(mixer.get(), bad.null ? nullptr : &bad.snapshot) ==
             bad.expected, "invalid update during drain");
+        const Event badRoom = makeEvent(r, badSpace, 1);
+        CHECK(sm_set_reverb_space(mixer.get(), badRoom.null ? nullptr : &badRoom.room) ==
+            badRoom.expected, "invalid space during drain");
     }
 
-    // A completed drain stays empty, even after a settings update.
+    // A completed drain stays empty, even after a settings or space update.
     void emptyDrain(U n) {
         U written = UINT32_MAX, finished = UINT32_MAX;
         CHECK(call(nullptr, n, &written, &finished) == SM_OK, "drain after done");
@@ -357,6 +395,11 @@ sm_status retarget(const Instance &x, bool update, const sm_settings *s) {
     return (update ? sm_update_settings : sm_set_settings)(x.mixer.get(), s);
 }
 
+// Spaces applied to non-bypass instances, by the state they arrived in.
+struct SpaceCounts {
+    unsigned long long processing = 0, draining = 0, drained = 0;
+} spaces;
+
 bool sameBits(float x, float y) { return !std::memcmp(&x, &y, sizeof x); }
 
 // Neither loudness nor true peak may depend on how the meter input is split.
@@ -404,6 +447,7 @@ void run(uint64_t seed) {
 
     // Last accepted targets, used to build the reference instance after reset.
     sm_settings current = c.initial;
+    sm_reverb_space currentSpace = SM_REVERB_SPACE_DEFAULT;
     bool hasLoudness = false;
     float measured = 0, target = 0;
 
@@ -442,6 +486,16 @@ void run(uint64_t seed) {
             CHECK(sm_set_track_loudness(a.mixer.get(), e.measured, e.target) == e.expected,
                 "invalid loudness status");
             break;
+        case space:
+            for (Instance *x : live)
+                CHECK(sm_set_reverb_space(x->mixer.get(), &e.room) == SM_OK, "valid space");
+            currentSpace = e.room;
+            spaces.processing += !c.bypass;
+            break;
+        case badSpace: // A only, as for badSettings
+            CHECK(sm_set_reverb_space(a.mixer.get(), e.null ? nullptr : &e.room) == e.expected,
+                "invalid space status");
+            break;
         case reset:
             a.restart();
             b.restart();
@@ -449,6 +503,7 @@ void run(uint64_t seed) {
             if (hasLoudness)
                 CHECK(sm_set_track_loudness(fresh.mixer.get(), measured, target) == SM_OK,
                     "valid loudness");
+            CHECK(sm_set_reverb_space(fresh.mixer.get(), &currentSpace) == SM_OK, "valid space");
             fresh.restart();
             break;
         case drainPart:
@@ -466,6 +521,17 @@ void run(uint64_t seed) {
                 if (x->done) x->emptyDrain(x->chunk(c.capacity, c.capacity));
             }
             current = e.snapshot;
+            break;
+        case drainSpace:
+            for (Instance *x : live) {
+                x->drain(c.capacity, e.frames, x == &a ? &probe : nullptr);
+                if (x == &a && !c.bypass) ++(x->done ? spaces.drained : spaces.draining);
+                CHECK(sm_set_reverb_space(x->mixer.get(), &e.room) == SM_OK,
+                    "space update during drain");
+                if (x == &a) x->refused(c.capacity, probe);
+                if (x->done) x->emptyDrain(x->chunk(c.capacity, c.capacity));
+            }
+            currentSpace = e.room;
             break;
         }
 
@@ -496,5 +562,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     for (unsigned long long i = 0; i < count; ++i) run(first + i);
-    std::printf("sm_fuzz: %llu seeds from %llu passed\n", count, first);
+    std::printf("sm_fuzz: %llu seeds from %llu passed; spaces applied: %llu processing, "
+        "%llu draining, %llu drained\n", count, first, spaces.processing, spaces.draining,
+        spaces.drained);
 }

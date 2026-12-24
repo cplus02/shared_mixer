@@ -1,5 +1,8 @@
 #include "common.h"
+#include <algorithm>
+#include <chrono>
 #include <new>
+#include <vector>
 #ifdef SM_ZONE
 #include <malloc/malloc.h>
 #endif
@@ -114,6 +117,10 @@ static void creation() {
     std::printf("%u failure injections passed\n", total);
 }
 
+// Both ends of the space range.
+constexpr sm_reverb_space smallSpace = {SM_REVERB_VERSION, 10, 0.3f};
+constexpr sm_reverb_space hugeSpace = {SM_REVERB_VERSION, 200, 4};
+
 static void playback(uint32_t bypass) {
     sm_mixer *m = nullptr;
     const sm_settings flat = SM_SETTINGS_DEFAULT;
@@ -128,18 +135,30 @@ static void playback(uint32_t bypass) {
         pcm[0] = 2;
         CHECK(sm_set_settings(m, &full) == SM_OK);
         CHECK(sm_process_planar(m, pcm, pcm+capacity, 64) == SM_OK);
+        CHECK(sm_set_reverb_space(m, &smallSpace) == SM_OK);
+        CHECK(sm_process_planar(m, pcm, pcm+capacity, 64) == SM_OK);
+        CHECK(sm_set_reverb_space(m, &hugeSpace) == SM_OK); // during the 20 ms fade
         CHECK(sm_set_settings(m, &flat) == SM_OK);
         CHECK(sm_process_interleaved(m, pcm, 333) == SM_OK);
+        for (uint32_t preset = 0; preset <= SM_REVERB_LARGE_HALL; ++preset) {
+            sm_reverb_space space;
+            float mix;
+            CHECK(sm_reverb_preset(preset, &space, &mix) == SM_OK);
+            CHECK(sm_set_reverb_space(m, &space) == SM_OK);
+            CHECK(sm_process_interleaved(m, pcm, capacity) == SM_OK);
+        }
         CHECK(sm_set_settings(m, &full) == SM_OK);
         CHECK(sm_process_interleaved(m, pcm, capacity) == SM_OK);
         CHECK(sm_drain_planar(m, pcm, pcm+capacity, 1, &written, &done) == SM_OK);
         CHECK(sm_update_settings(m, &flat) == SM_OK);
+        CHECK(sm_set_reverb_space(m, &smallSpace) == SM_OK);
         CHECK(sm_reset(m) == SM_OK);
         CHECK(sm_process_planar(m, pcm, pcm+capacity, capacity) == SM_OK);
         CHECK(sm_set_settings(m, &flat) == SM_OK);
         uint64_t drained = 0;
         do {
             CHECK(sm_update_settings(m, drained%666 ? &full : &flat) == SM_OK);
+            CHECK(sm_set_reverb_space(m, drained%666 ? &hugeSpace : &smallSpace) == SM_OK);
             CHECK(sm_drain_interleaved(m, pcm, 333, &written, &done) == SM_OK);
             CHECK(written <= 333 && (done || written == 333));
             drained += written;
@@ -149,6 +168,7 @@ static void playback(uint32_t bypass) {
         CHECK(sm_process_interleaved(m, pcm, 1) == SM_ERR_STATE);
         CHECK(sm_set_settings(m, &full) == SM_ERR_STATE);
         CHECK(sm_update_settings(m, &full) == SM_OK);
+        CHECK(sm_set_reverb_space(m, &hugeSpace) == SM_OK); // after the drain completed
         CHECK(sm_reset(m) == SM_OK);
     }
     active = false;
@@ -157,9 +177,34 @@ static void playback(uint32_t bypass) {
     sm_destroy(m);
 }
 
+// Upstream rebuilds its delay tables in the first frame after a space change.
+// Printed only: machine speed is not a pass criterion.
+static void spaceSwitchCost() {
+    sm_mixer *m = nullptr;
+    CHECK(sm_create(SM_API_VERSION, rate, capacity, 0, &full, &m) == SM_OK && m);
+    float pcm[2*capacity] = {};
+    std::vector<double> us(1000);
+    for (size_t i = 0; i < us.size(); ++i) {
+        // Longer than the fade, so that the next change starts a new one at once.
+        CHECK(sm_process_interleaved(m, pcm, capacity) == SM_OK);
+        CHECK(sm_set_reverb_space(m, i%2 ? &hugeSpace : &smallSpace) == SM_OK);
+        pcm[0] = pcm[1] = 0.25f;
+        const auto begin = std::chrono::steady_clock::now();
+        const auto status = sm_process_interleaved(m, pcm, 1);
+        const auto end = std::chrono::steady_clock::now();
+        CHECK(status == SM_OK);
+        us[i] = std::chrono::duration<double, std::micro>(end - begin).count();
+    }
+    sm_destroy(m);
+    std::sort(us.begin(), us.end());
+    std::printf("first frame after a space change: median %.3f us, max %.3f us (%zu changes)\n",
+        (us[us.size()/2 - 1] + us[us.size()/2])/2, us.back(), us.size());
+}
+
 int main() {
     creation();
     playback(0);
     playback(1);
+    spaceSwitchCost();
     return 0;
 }

@@ -26,6 +26,23 @@ constexpr Config configs[threads] = {
     {48000, capacity, SM_SETTINGS_DEFAULT},
 };
 
+// Change the space of a playing mixer: presets and custom ranges alternate.
+void switchSpace(sm_mixer *m, const Config &c, uint32_t turn) {
+    constexpr sm_reverb_space custom[] = {
+        {SM_REVERB_VERSION, 10, 0.3f}, {SM_REVERB_VERSION, 200, 4},
+        {SM_REVERB_VERSION, 45, 1.5f}, {SM_REVERB_VERSION, 130, 2.5f}};
+    sm_reverb_space space = custom[turn/2%4];
+    float mix = 0;
+    if (turn%2) CHECK(sm_reverb_preset(turn/2%4, &space, &mix) == SM_OK);
+    CHECK(sm_set_reverb_space(m, &space) == SM_OK);
+    // A dry mixer would hide the change from the output comparison.
+    if (mix > 0 && c.settings.reverb_mix == 0) {
+        sm_settings wet = c.settings;
+        wet.reverb_mix = mix;
+        CHECK(sm_set_settings(m, &wet) == SM_OK);
+    }
+}
+
 struct Result {
     std::vector<float> pcm; // processed, then drained
     float lufs = 0, meterLufs = 0, truePeak = 0; // meter is fed in pieces
@@ -64,9 +81,12 @@ Result render(int index) {
     CHECK(!std::memcmp(&result.meterLufs, &result.lufs, sizeof result.lufs));
     CHECK(std::isfinite(result.truePeak));
     sm_meter_destroy(meter);
-    for (uint32_t i = 0; i < c.hz; i += c.block)
+    for (uint32_t i = 0; i < c.hz; i += c.block) {
+        // Eighths of the second, twice in a row: the second lands in the fade.
+        if (i % (c.hz/8) < 2*c.block) switchSpace(m, c, uint32_t(index) + i/c.block);
         CHECK(sm_process_interleaved(m, &result.pcm[2*size_t(i)],
                                      std::min(c.block, c.hz - i)) == SM_OK);
+    }
     std::vector<float> tail(2*size_t(c.block));
     for (uint32_t written = 0, done = 0; !done;) {
         CHECK(sm_drain_interleaved(m, tail.data(), c.block, &written, &done) == SM_OK);
