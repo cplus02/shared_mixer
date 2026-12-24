@@ -12,7 +12,7 @@ foreach(t IN ITEMS shared_mixer sm_deps)
     if(MSVC)
         target_compile_options(${t} PRIVATE /fp:strict)
     else()
-        # PeakHold's signed ring indices can wrap during long streams.
+        # PeakHold's signed ring indices can wrap during long streams; keep -fwrapv (vendor/README.md).
         target_compile_options(${t} PRIVATE -fno-fast-math -ffp-contract=off -fwrapv)
     endif()
 endforeach()

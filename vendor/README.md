@@ -11,6 +11,18 @@ Basics、DSP 與 libbs2b 的套件授權分別見 [MIT](basics/LICENSE.txt)、[M
 
 只取需要的原檔與授權，去除壓縮檔頂層目錄。`SHA256SUMS` 逐檔鎖定。`cmake/Dependencies.cmake` 在建置目錄以 `patch` 套用 `patches/basics.patch`（重設第四段延遲，避免舊聲）與 `patches/libbs2b.patch`（float/double 含大小端保留超過 ±1 的峰值，整數不變）。升級時重新核對來源及兩項回歸。
 
+## 上游問題與本庫處置
+
+2026-12-24 以上述鎖定版本在 macOS arm64 重現。升級時逐列重測；上游修正後才移除對應處置。
+
+| 問題 | 影響 | 本庫處置 | 上游 |
+|---|---|---|---|
+| Basics `ReverbSTFX::reset()` 漏清 `delay4` | 重設後有殘音 | `patches/basics.patch` | [已回報 #4](https://github.com/Signalsmith-Audio/basics/issues/4) |
+| Basics `StopDenormals` 在 ARM64 未還原 FPCR | 宿主執行緒的浮點模式被改變 | `src/shared_mixer.cpp` 的 `AudioScope` 儲存並還原 | [已回報 #5](https://github.com/Signalsmith-Audio/basics/issues/5) |
+| DSP `PeakHold` 索引溢位 | 48 kHz 連續處理約 12.4 小時且未重設時，進入未定義行為 | CMake 與 SwiftPM 都用 `-fwrapv`，不可移除；MSVC 未驗證 | 未回報，DSP 儲存庫已關閉 issue，由本庫自行維護 |
+| DSP `PeakHold` 長度為 2 的次方（2 以上）且用滿全長時漏掉峰值 | 限幅器可能漏看峰值 | 不受影響：44.1／48／96 kHz 的容量與長度為 4410／221、4800／240、9600／480。新增取樣率或改限幅延遲時須重查 | 同上，未回報 |
+| libebur128 1.2.6 初始化有執行緒競爭 | 同時量測可能出錯 | `sm_measure_lufs` 以鎖互斥 | [已修正](https://github.com/jiixyj/libebur128/commit/cb92483)，不在 1.2.6 |
+
 從專案根目錄獨立驗證：
 
 ```sh

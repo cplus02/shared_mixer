@@ -7,9 +7,9 @@
 > | 播放器 | 取用方式 | 曲目音量平衡 |
 > |---|---|---|
 > | `midi_player` | 專案內的 SwiftPM 副本 `Packages/SharedMixer`，更新須重新匯出 | 副本較舊，尚無此 API |
-> | `tracker_music_player` | `desktop/host/build.rs` 預設直接編譯相鄰的本目錄，可用 `SHARED_MIXER_DIR` 改指定 | 已使用 |
+> | `tracker_music_player` | 開發建置直接編譯相鄰的本目錄；打包腳本只取鎖定的提交（目前 `v1.1.0`）。兩者都可用 `SHARED_MIXER_DIR` 改指定 | 已使用 |
 >
-> 本目錄的改動會直接進入 tracker 的下一次建置。需要固定版本時，請把 `SHARED_MIXER_DIR` 指向某個 Git 標籤的獨立副本。
+> 本目錄的改動會直接進入 tracker 的下一次開發建置，但不會進入打包。要讓 tracker 發布新版混音庫，須先提交並標記版本，再更新 tracker `desktop/scripts/package-macos.sh` 內的提交編號。
 
 本專案只維護混音庫與公開 C API。播放器接入、驗收與舊鏈退役由各播放器專案負責，相關設計僅供參考。版本以 Git 標籤標示。
 
