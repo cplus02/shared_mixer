@@ -104,7 +104,8 @@ float outside(Rng &r, float low, float high) {
     }
 }
 
-enum Kind { process, settings, badSettings, loudness, badLoudness, reset, drainPart, drainAll };
+enum Kind { process, settings, badSettings, loudness, badLoudness, reset,
+    drainPart, drainUpdate, drainAll };
 
 struct Event {
     Kind kind;
@@ -113,7 +114,8 @@ struct Event {
     bool null = false;
     float measured = 0, target = -18;
     sm_status expected = SM_OK;
-    U frames = 0; // drainPart: frames to drain before the reset that follows
+    U frames = 0; // drainPart, drainUpdate: frames to drain first
+    bool update = false; // settings, badSettings: A uses sm_update_settings
 };
 
 void validLoudness(Rng &r, float &measured, float &target) {
@@ -125,9 +127,11 @@ Event makeEvent(Rng &r, Kind kind, U maxProcess) {
     Event e{kind};
     if (kind == process) {
         e.input = audio(r, r.between(1, maxProcess));
-    } else if (kind == settings) {
+    } else if (kind == settings || kind == drainUpdate) {
         e.snapshot = validSettings(r);
+        e.update = r.one(2);
     } else if (kind == badSettings) {
+        e.update = r.one(2);
         // A rejected snapshot otherwise differs from the current one.
         e.snapshot = validSettings(r);
         e.expected = SM_ERR_ARGUMENT;
@@ -188,15 +192,28 @@ Case generate(Rng &r) {
     }
     const U maxProcess = 2*total/std::max(processes, 1u);
     for (Kind k : kinds) c.events.push_back(makeEvent(r, k, maxProcess));
+    // Retarget while the tail rings: drain a little, then update the settings.
+    const auto updates = [&] {
+        if (r.one(2)) return;
+        for (U n = r.between(1, 3); n; --n) {
+            Event e = makeEvent(r, drainUpdate, maxProcess);
+            const U x = r.below(3);
+            e.frames = !x ? 1 : x == 1 ? r.between(2, c.rate/200) : // within the delay
+                r.between(1000, 8000);
+            c.events.push_back(e);
+        }
+    };
     // Interrupt the drain, play another segment, then drain again.
     for (U i = 0; i < 2 && r.one(3); ++i) {
         Event part{drainPart};
         part.frames = r.one(2) ? r.between(1, c.rate/100) : r.between(1, 20000);
+        updates();
         c.events.push_back(part);
         c.events.push_back(makeEvent(r, reset, maxProcess));
         if (r.one(2)) c.events.push_back(makeEvent(r, settings, maxProcess));
         c.events.push_back(makeEvent(r, process, maxProcess));
     }
+    updates();
     c.events.push_back(Event{drainAll});
     return c;
 }
@@ -268,6 +285,18 @@ struct Instance {
         CHECK(sm_set_settings(mixer.get(), &s) == SM_ERR_STATE, "settings during drain");
         CHECK(sm_set_track_loudness(mixer.get(), measured, target) == SM_ERR_STATE,
             "loudness during drain");
+        // Accepted while draining, but invalid input is rejected as usual.
+        const Event bad = makeEvent(r, badSettings, 1);
+        CHECK(sm_update_settings(mixer.get(), bad.null ? nullptr : &bad.snapshot) ==
+            bad.expected, "invalid update during drain");
+    }
+
+    // A completed drain stays empty, even after a settings update.
+    void emptyDrain(U n) {
+        U written = UINT32_MAX, finished = UINT32_MAX;
+        CHECK(call(nullptr, n, &written, &finished) == SM_OK, "drain after done");
+        CHECK(!written && finished == 1, "drain after done must be empty");
+        zeros(0, n, "drain after done must be silent");
     }
 
     // Drain up to limit frames, or until done. probe adds rejected calls.
@@ -290,10 +319,7 @@ struct Instance {
             CHECK(done || drained < longest, "not done at D+T");
             if (done) {
                 CHECK(!accepted || drained >= delay, "drained less than D");
-                written = finished = UINT32_MAX;
-                CHECK(call(nullptr, n, &written, &finished) == SM_OK, "drain after done");
-                CHECK(!written && finished == 1, "drain after done must be empty");
-                zeros(0, n, "drain after done must be silent");
+                emptyDrain(n);
             }
             if (probe && (first || done || probe->one(64))) refused(capacity, *probe);
         }
@@ -327,6 +353,42 @@ void same(const PCM &a, const PCM &b, const char *why) {
         }
 }
 
+sm_status retarget(const Instance &x, bool update, const sm_settings *s) {
+    return (update ? sm_update_settings : sm_set_settings)(x.mixer.get(), s);
+}
+
+bool sameBits(float x, float y) { return !std::memcmp(&x, &y, sizeof x); }
+
+// Neither loudness nor true peak may depend on how the meter input is split.
+void metering(Rng &r, U rate, const PCM &heard) {
+    if (heard.empty()) return;
+    // Repeated to at least one second: below 400 ms every loudness is -INFINITY.
+    PCM track = heard;
+    while (track.size() < 2*size_t(rate))
+        track.insert(track.end(), heard.begin(), heard.end());
+    const size_t frames = track.size()/2;
+    float whole = 0;
+    CHECK(sm_measure_lufs(rate, track.data(), U(frames), &whole) == SM_OK, "measure status");
+
+    float peaks[2] = {};
+    for (float &peak : peaks) {
+        sm_meter *created = nullptr;
+        CHECK(sm_meter_create(rate, &created) == SM_OK && created, "meter create");
+        const std::unique_ptr<sm_meter, decltype(&sm_meter_destroy)> meter(created, sm_meter_destroy);
+        for (size_t i = 0; i < frames;) {
+            const U x = r.below(8);
+            const U n = U(std::min<size_t>(frames - i,
+                x == 0 ? 1 : x == 1 ? r.between(1, 8) : r.between(1, 8192)));
+            CHECK(sm_meter_add(meter.get(), track.data() + 2*i, n) == SM_OK, "meter add");
+            i += n;
+        }
+        float lufs = 0;
+        CHECK(sm_meter_read(meter.get(), &lufs, &peak) == SM_OK, "meter read");
+        CHECK(sameBits(lufs, whole), "meter loudness differs from whole measurement");
+    }
+    CHECK(sameBits(peaks[0], peaks[1]), "true peak depends on chunking");
+}
+
 void run(uint64_t seed) {
     currentSeed = seed;
     currentStep = 0;
@@ -334,7 +396,8 @@ void run(uint64_t seed) {
     const Case c = generate(generator);
     // Independent streams, so that call layouts never alter the event sequence.
     Instance a{Rng{generator.next()}}, b{Rng{generator.next()}}, fresh{Rng{generator.next()}};
-    Rng probe{generator.next()};
+    Rng probe{generator.next()}, meterLayout{generator.next()};
+    PCM heard; // every process input, for the meter
     open(a, c, c.initial);
     open(b, c, c.initial);
     const U delay = sm_delay_frames(a.mixer.get()), tail = sm_max_tail_frames(a.mixer.get());
@@ -354,15 +417,17 @@ void run(uint64_t seed) {
         switch (e.kind) {
         case process:
             for (Instance *x : live) x->play(c.capacity, e.input);
+            heard.insert(heard.end(), e.input.begin(), e.input.end());
             if (c.bypass) same(e.input, a.output, "bypass output differs from input");
             break;
-        case settings:
+        case settings: // B takes the other entry point: they must be equivalent
             for (Instance *x : live)
-                CHECK(sm_set_settings(x->mixer.get(), &e.snapshot) == SM_OK, "valid settings");
+                CHECK(retarget(*x, e.update != (x == &b), &e.snapshot) == SM_OK,
+                    "valid settings");
             current = e.snapshot;
             break;
         case badSettings: // A only: B proves that rejection has no effect
-            CHECK(sm_set_settings(a.mixer.get(), e.null ? nullptr : &e.snapshot) == e.expected,
+            CHECK(retarget(a, e.update, e.null ? nullptr : &e.snapshot) == e.expected,
                 "invalid settings status");
             break;
         case loudness:
@@ -392,6 +457,16 @@ void run(uint64_t seed) {
             for (Instance *x : live) x->drain(c.capacity, limit, x == &a ? &probe : nullptr);
             break;
         }
+        case drainUpdate:
+            for (Instance *x : live) {
+                x->drain(c.capacity, e.frames, x == &a ? &probe : nullptr);
+                CHECK(sm_update_settings(x->mixer.get(), &e.snapshot) == SM_OK,
+                    "settings update during drain");
+                if (x == &a) x->refused(c.capacity, probe);
+                if (x->done) x->emptyDrain(x->chunk(c.capacity, c.capacity));
+            }
+            current = e.snapshot;
+            break;
         }
 
         if (!c.bypass)
@@ -403,6 +478,7 @@ void run(uint64_t seed) {
             CHECK(sm_delay_frames(x->mixer.get()) == delay &&
                   sm_max_tail_frames(x->mixer.get()) == tail, "delay or tail changed");
     }
+    if (!c.bypass) metering(meterLayout, c.rate, heard);
 }
 
 bool parse(const char *text, unsigned long long &value) {
