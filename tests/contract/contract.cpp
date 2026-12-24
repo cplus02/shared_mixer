@@ -127,6 +127,8 @@ void errors() {
     CHECK(flat.version == 1 && flat.master_gain == 1 && flat.width == 1);
     CHECK(flat.crossfeed == 0 && flat.reverb_mix == 0);
     for (float db : flat.eq_db) CHECK(db == 0);
+    CHECK(SM_LIBRARY_VERSION == 0x010200u && sm_library_version() == SM_LIBRARY_VERSION);
+    CHECK(SM_API_VERSION == 1 && SM_SETTINGS_VERSION == 1);
     sm_destroy(nullptr);
     float frame[2] = {}, lufs = 0;
     CHECK(sm_measure_lufs(0, frame, 1, &lufs) == SM_ERR_ARGUMENT);
@@ -141,7 +143,8 @@ void errors() {
     for (float target : {-36.f, -10.f})
         CHECK(sm_set_track_loudness(track.get(), -20, target) == SM_OK);
     CHECK(sm_reset(nullptr) == SM_ERR_ARGUMENT);
-    CHECK(sm_set_settings(nullptr, &flat) == SM_ERR_ARGUMENT);
+    const auto updates = {sm_set_settings, sm_update_settings};
+    for (auto update : updates) CHECK(update(nullptr, &flat) == SM_ERR_ARGUMENT);
     CHECK(sm_create(1, 48000, 2, 0, &flat, nullptr) == SM_ERR_ARGUMENT);
     for (U bypass : {0u, 1u}) {
         auto p = open(48000, flat, bypass, 2);
@@ -156,17 +159,17 @@ void errors() {
             bad.version = v;
             bad.width = nanSample;
             fail(1, 48000, 2, bypass, &bad, SM_ERR_VERSION);
-            CHECK(sm_set_settings(m, &bad) == SM_ERR_VERSION);
+            for (auto update : updates) CHECK(update(m, &bad) == SM_ERR_VERSION);
         }
         for (U rate : {0u, 32000u, 47999u, 88200u, 192000u, UINT32_MAX})
             fail(1, rate, 2, bypass, &flat, SM_ERR_ARGUMENT);
         for (U n : {0u, 65537u, UINT32_MAX}) fail(1, 48000, n, bypass, &flat, SM_ERR_ARGUMENT);
         fail(1, 48000, 2, 2, &flat, SM_ERR_ARGUMENT);
         fail(1, 48000, 2, bypass, nullptr, SM_ERR_ARGUMENT);
-        CHECK(sm_set_settings(m, nullptr) == SM_ERR_ARGUMENT);
+        for (auto update : updates) CHECK(update(m, nullptr) == SM_ERR_ARGUMENT);
         auto invalid = [&](sm_settings s) {
             fail(1, 48000, 2, bypass, &s, SM_ERR_ARGUMENT);
-            CHECK(sm_set_settings(m, &s) == SM_ERR_ARGUMENT);
+            for (auto update : updates) CHECK(update(m, &s) == SM_ERR_ARGUMENT);
         };
         for (U i = 0; i < 13; ++i) {
             auto s = flat;
@@ -178,7 +181,7 @@ void errors() {
             }
             for (float x : {low, high}) {
                 field = x;
-                CHECK(sm_set_settings(m, &s) == SM_OK);
+                for (auto update : updates) CHECK(update(m, &s) == SM_OK);
             }
         }
         auto bad = flat;
@@ -221,6 +224,15 @@ void errors() {
         Stream empty(p, 2, alternating);
         empty.finish();
         rejected(m);
+        // Argument checks still precede the state check while draining.
+        auto stale = flat;
+        stale.version = 0;
+        for (auto update : updates) {
+            CHECK(update(m, nullptr) == SM_ERR_ARGUMENT);
+            CHECK(update(m, &stale) == SM_ERR_VERSION);
+            CHECK(update(m, &bad) == SM_ERR_ARGUMENT);
+        }
+        CHECK(sm_update_settings(m, &flat) == SM_OK);
         CHECK(sm_reset(m) == SM_OK);
         CHECK(sm_process_interleaved(m, a, 2) == SM_OK);
         for (U cap : {1u, 65536u}) {
@@ -268,6 +280,10 @@ void bypass() {
             twice.insert(twice.end(), signal.begin(), signal.end());
             same(twice, stream.output);
             rejected(p.get());
+            CHECK(sm_update_settings(p.get(), &s) == SM_OK);
+            CHECK(stream.step(nullptr, 3));
+            same(twice, stream.output);
+            rejected(p.get());
         }
     }
 }
@@ -281,14 +297,15 @@ void streaming() {
         auto signal = tone(rate, rate/3+11);
         for (size_t i = 1; i < signal.size(); i += 2) signal[i] = float(int(i%23)-11)/32;
         signal.back() = -4;
-        auto render = [&](U block, Layout layout, bool injectErrors) {
+        auto render = [&](U block, Layout layout, bool injectErrors,
+                          decltype(&sm_set_settings) update = sm_set_settings) {
             auto p = open(rate, effects());
             Stream run(p, block, layout);
             CHECK(run.delay > 0 && run.tail <= rate*4);
             run.push(signal);
             auto target = flat;
             target.master_gain = 0;
-            CHECK(sm_set_settings(p.get(), &target) == SM_OK);
+            CHECK(update(p.get(), &target) == SM_OK);
             run.push(PCM(274, 0.1f));
             if (injectErrors) {
                 auto bad = effects();
@@ -301,12 +318,12 @@ void streaming() {
             }
             run.push(PCM(100, -0.2f));
             auto next = effects();
-            CHECK(sm_set_settings(p.get(), &next) == SM_OK);
+            CHECK(update(p.get(), &next) == SM_OK);
             run.push(signal);
             run.finish();
             bounded(run.output);
             rejected(p.get());
-            if (!injectErrors) std::printf("%u Hz D=%u T=%u drained=%zu\n", rate, run.delay,
+            if (!injectErrors && update == sm_set_settings) std::printf("%u Hz D=%u T=%u drained=%zu\n", rate, run.delay,
                 run.tail, run.output.size()/2-signal.size()-187);
             return run.output;
         };
@@ -314,6 +331,7 @@ void streaming() {
         same(reference, render(1, planar, true));
         same(reference, render(64, alternating, true));
         same(reference, render(333, interleaved, true));
+        same(reference, render(4096, interleaved, false, sm_update_settings));
 
         // Interrupt an active tail and a ramp. The accepted snapshot must be owned.
         auto p = open(rate, effects());
@@ -502,6 +520,103 @@ void transitions(U rate) {
     for (size_t i = input.size()+2*(end.delay+n); i < common; ++i) near(end.output[i], 0);
 }
 
+void drainFrames(Stream &run, U frames) {
+    for (U n; frames; frames -= n) {
+        n = std::min(run.block, frames);
+        CHECK(!run.step(nullptr, n));
+    }
+}
+
+// Unlike Stream::finish, this may follow a partial drain that began at `start`.
+void drainRest(Stream &run, size_t start) {
+    bool done;
+    do {
+        done = run.step(nullptr, run.block);
+        CHECK((run.output.size()-start)/2 <= size_t(run.delay)+run.tail);
+    } while (!done);
+}
+
+void drainUpdates(U rate) {
+    U n = (rate+99)/100;
+    auto initial = effects();
+    initial.eq_db[1] = 12;
+    auto quieter = initial, recut = initial;
+    quieter.master_gain = 0.25f;
+    recut.eq_db[1] = -12;
+    auto input = tone(rate, rate/4, 62.5);
+
+    // A change during drain matches the same change on explicit silence. Cut
+    // early for EQ, while its own filter still rings into the reverb tail.
+    struct Change { sm_settings target; U cut; };
+    for (const Change &change : {Change{quieter, rate/10}, Change{recut, n/2}}) {
+        auto p = open(rate, initial), q = open(rate, initial), r = open(rate, initial);
+        Stream end(p, 333, alternating), zeros(q, 64, planar), unchanged(r);
+        for (auto *run : {&end, &zeros, &unchanged}) run->push(input);
+        drainFrames(end, change.cut);
+        zeros.push(PCM(2*change.cut));
+        CHECK(sm_update_settings(end.m, &change.target) == SM_OK);
+        CHECK(sm_set_settings(zeros.m, &change.target) == SM_OK);
+        drainRest(end, input.size());
+        zeros.push(PCM(2*(size_t(zeros.delay)+zeros.tail-change.cut)));
+        unchanged.finish();
+        bounded(end.output);
+        size_t changed = input.size()+2*size_t(change.cut);
+        CHECK(end.output.size() >= changed+2*size_t(end.delay+n));
+        CHECK(end.output.size() <= zeros.output.size());
+        zeros.output.resize(end.output.size());
+        same(end.output, zeros.output);
+        // The change must be observable, or the comparison proves nothing.
+        CHECK(!std::equal(end.output.begin()+changed,
+            end.output.begin()+std::min(end.output.size(), unchanged.output.size()),
+            unchanged.output.begin()+changed));
+    }
+
+    // Block size and layout change neither the bits nor the drain length.
+    auto render = [&](U block, Layout layout, bool injectErrors) {
+        auto p = open(rate, initial);
+        Stream run(p, block, layout);
+        run.push(input);
+        drainFrames(run, n/2);
+        CHECK(sm_update_settings(p.get(), &recut) == SM_OK);
+        drainFrames(run, n/3); // the next change interrupts this ramp
+        if (injectErrors) {
+            auto bad = flat;
+            bad.master_gain = inf;
+            CHECK(sm_update_settings(p.get(), &bad) == SM_ERR_ARGUMENT);
+        }
+        CHECK(sm_update_settings(p.get(), &quieter) == SM_OK);
+        drainRest(run, input.size());
+        return run.output;
+    };
+    auto reference = render(4096, interleaved, false);
+    same(reference, render(1, planar, true));
+    same(reference, render(64, alternating, true));
+    same(reference, render(333, interleaved, true));
+
+    // After completion an update is stored, without restarting the drain.
+    auto p = open(rate, initial), fresh = open(rate, quieter);
+    Stream run(p);
+    run.push(input);
+    drainFrames(run, 1);
+    CHECK(sm_set_settings(p.get(), &quieter) == SM_ERR_STATE);
+    CHECK(sm_set_track_loudness(p.get(), -20, -18) == SM_ERR_STATE);
+    CHECK(sm_update_settings(p.get(), &recut) == SM_OK);
+    rejected(p.get());
+    CHECK(sm_set_track_loudness(p.get(), -20, -18) == SM_ERR_STATE);
+    drainRest(run, input.size());
+    size_t finished = run.output.size();
+    CHECK(sm_update_settings(p.get(), &quieter) == SM_OK);
+    CHECK(run.step(nullptr, run.block) && run.output.size() == finished);
+    rejected(p.get());
+    CHECK(sm_reset(p.get()) == SM_OK);
+    Stream again(p), clean(fresh);
+    for (auto *s : {&again, &clean}) {
+        s->push(input);
+        s->finish();
+    }
+    same(clean.output, again.output);
+}
+
 // Reverse a 1 kHz boost near a waveform peak, before reaching +12 dB.
 void reverseEq(U rate) {
     U n = (rate+99)/100, cut = n*29/40;
@@ -563,6 +678,7 @@ void sound() {
         gain(rate);
         reverseEq(rate);
         transitions(rate);
+        drainUpdates(rate);
         PCM impulse = {0.2f, -0.1f, 0, 0, -0.25f, 0.3f};
         for (float width : {0.f, 1.f, 2.f}) {
             auto s = flat;

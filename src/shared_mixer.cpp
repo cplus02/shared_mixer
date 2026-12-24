@@ -274,17 +274,26 @@ sm_status sm_create(uint32_t version, uint32_t rate, uint32_t frames, uint32_t b
     }
 }
 
+uint32_t sm_library_version(void) { return SM_LIBRARY_VERSION; }
 void sm_destroy(sm_mixer *m) { delete m; }
 uint32_t sm_delay_frames(const sm_mixer *m) { return m ? m->delay : 0; }
 uint32_t sm_max_tail_frames(const sm_mixer *m) { return m ? m->tail : 0; }
 
-sm_status sm_set_settings(sm_mixer *m, const sm_settings *s) {
+static sm_status retarget(sm_mixer *m, const sm_settings *s, bool whileDraining) {
     if (!m) return SM_ERR_ARGUMENT;
     if (auto status = validate(s)) return status;
     if (m->fault) return SM_ERR_FAULT;
-    if (m->draining) return SM_ERR_STATE;
+    if (m->draining && !whileDraining) return SM_ERR_STATE;
     m->settings(*s, (m->rate + 99)/100);
     return SM_OK;
+}
+
+sm_status sm_set_settings(sm_mixer *m, const sm_settings *s) {
+    return retarget(m, s, false);
+}
+
+sm_status sm_update_settings(sm_mixer *m, const sm_settings *s) {
+    return retarget(m, s, true);
 }
 
 sm_status sm_reset(sm_mixer *m) {

@@ -133,11 +133,13 @@ static void playback(uint32_t bypass) {
         CHECK(sm_set_settings(m, &full) == SM_OK);
         CHECK(sm_process_interleaved(m, pcm, capacity) == SM_OK);
         CHECK(sm_drain_planar(m, pcm, pcm+capacity, 1, &written, &done) == SM_OK);
+        CHECK(sm_update_settings(m, &flat) == SM_OK);
         CHECK(sm_reset(m) == SM_OK);
         CHECK(sm_process_planar(m, pcm, pcm+capacity, capacity) == SM_OK);
         CHECK(sm_set_settings(m, &flat) == SM_OK);
         uint64_t drained = 0;
         do {
+            CHECK(sm_update_settings(m, drained%666 ? &full : &flat) == SM_OK);
             CHECK(sm_drain_interleaved(m, pcm, 333, &written, &done) == SM_OK);
             CHECK(written <= 333 && (done || written == 333));
             drained += written;
@@ -146,6 +148,7 @@ static void playback(uint32_t bypass) {
         CHECK(drained >= delay);
         CHECK(sm_process_interleaved(m, pcm, 1) == SM_ERR_STATE);
         CHECK(sm_set_settings(m, &full) == SM_ERR_STATE);
+        CHECK(sm_update_settings(m, &full) == SM_OK);
         CHECK(sm_reset(m) == SM_OK);
     }
     active = false;
