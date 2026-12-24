@@ -24,7 +24,7 @@ done
 
 work=$(mktemp -d /tmp/sm-listen.XXXXXXXX)
 echo "$work"
-mkdir "$work/blind" "$work/private"
+mkdir "$work/listen" "$work/private"
 p=$work/private
 shasum -a 256 "${songs[@]}" ${bank:+"$bank"} "$root"/tests/listening/{reverb.cpp,reverb.sh} > "$p/inputs.sha256"
 cd "$p"
@@ -39,7 +39,7 @@ for song in "${songs[@]}"; do
     source=$id-source.wav
     case $(kind "$song") in
         mod|xm|s3m|it) openmpt123 --batch -q --samplerate 48000 --end-time 40 -o "$source" "$song" > "$id-source.log" ;;
-        mid) fluidsynth -ni -r 48000 -F "$source" -T wav -O float "$bank" "$song" > "$id-source.log" ;;
+        mid) fluidsynth -ni -R 0 -C 0 -r 48000 -F "$source" -T wav -O float "$bank" "$song" > "$id-source.log" ;;
         *) source=$song ;;
     esac
     ffmpeg -nostdin -v error -i "$source" \
@@ -59,33 +59,35 @@ measure() {
     ffmpeg -nostdin -hide_banner "$@" -af loudnorm=print_format=json -f null - 2>&1 |
         awk -F'"' '/"input_i"/ {i=$4} /"input_tp"/ {tp=$4} END {if (i !~ /^-?[0-9.]+$/ || tp !~ /^-?[0-9.]+$/) exit 1; print i,tp}'
 }
-echo 'clip code name roomMs rt20 mix wet_dB input_LUFS input_dBTP gain_dB output_LUFS output_dBTP' > key.txt
+# Listening folder names sort by room, then by amount: name roomMs rt20 mix
+levels='00-reference 80 1.0 0
+11-small-light 30 0.17 0.30
+12-small-mid 30 0.17 0.37
+13-small-strong 30 0.17 0.46
+21-medium-light 60 0.40 0.30
+22-medium-mid 60 0.40 0.38
+23-medium-strong 60 0.40 0.46
+31-midhall-light 70 0.66 0.33
+32-midhall-mid 70 0.66 0.41
+33-midhall-strong 70 0.66 0.49
+41-hall-light 80 1.0 0.35
+42-hall-mid 80 1.0 0.44
+43-hall-strong 80 1.0 0.52'
+echo 'clip name roomMs rt20 mix input_LUFS input_dBTP gain_dB output_LUFS output_dBTP' > levels.txt
 for id in "${ids[@]}"; do
-    { echo 'reference reference'
-      shuf -e small medium midhall hall | awk '{print substr("ABCD", NR, 1), $0}'; } > "$id.order"
-    while read -r code name; do
-        mix=0.2
-        # wet is in dB: larger rooms are louder when fully wet, so trim to match hall.
-        case $name in
-            reference) room=80 rt20=1.0 wet=0 mix=0 ;;
-            small) room=30 rt20=0.17 wet=3.9 ;;
-            medium) room=60 rt20=0.40 wet=1.9 ;;
-            midhall) room=70 rt20=0.66 wet=1.0 ;;
-            hall) room=80 rt20=1.0 wet=0 ;;
-        esac
-        ./render "$room" "$rt20" "$mix" "$wet" < "$id.raw" > "$id-$name.raw"
+    mkdir "../listen/$id"
+    while read -r name room rt20 mix; do
+        ./render "$room" "$rt20" "$mix" < "$id.raw" > "$id-$name.raw"
         read -r i tp < <(measure "${raw[@]}" -i "$id-$name.raw") || die "cannot measure (silent?): clip $id"
         gain=$(awk -v i="$i" 'BEGIN {print -26-i}')
-        file=../blind/$id-$code.wav
+        file=../listen/$id/$name.wav
         ffmpeg -nostdin -v error "${raw[@]}" -i "$id-$name.raw" -af "volume=${gain}dB" -map_metadata -1 -c:a pcm_s24le "$file"
         read -r out peak < <(measure -i "$file") || die "cannot measure: $file"
-        echo "$id $code $name $room $rt20 $mix $wet $i $tp $gain $out $peak" >> key.txt
+        echo "$id $name $room $rt20 $mix $i $tp $gain $out $peak" >> levels.txt
         awk -v i="$out" -v tp="$peak" 'BEGIN {exit !(i>=-26.1 && i<=-25.9 && tp<=-1)}' ||
-            die "clip $id $code is out of range: $out LUFS, $peak dBTP"
-    done < "$id.order"
-    test "$(shasum -a 256 ../blind/"$id"-[A-D].wav | cut -d' ' -f1 | sort -u | wc -l)" -eq 4 ||
-        die "clip $id: the four candidates are not all different"
+            die "clip $id $name is out of range: $out LUFS, $peak dBTP"
+    done <<< "$levels"
+    test "$(shasum -a 256 ../listen/"$id"/*.wav | cut -d' ' -f1 | sort -u | wc -l)" -eq 13 ||
+        die "clip $id: the outputs are not all different"
 done
-# One fixed time for every file, so timestamps carry no hint.
-touch -t 202001010000 ../blind/*.wav
-shasum -a 256 *.raw ../blind/*.wav > outputs.sha256
+shasum -a 256 *.raw ../listen/*/*.wav > outputs.sha256
