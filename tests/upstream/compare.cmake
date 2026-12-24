@@ -1,0 +1,15 @@
+# Runs both reverb builds and requires bit-identical output. Files are kept on failure.
+foreach(variant IN ITEMS CACHED UNCACHED)
+    set(${variant}_OUT "${OUT_DIR}/reverb-${variant}.raw")
+    file(REMOVE "${${variant}_OUT}")
+    execute_process(COMMAND "${${variant}}" "${${variant}_OUT}" RESULT_VARIABLE status)
+    if(NOT status STREQUAL "0")
+        message(FATAL_ERROR "${${variant}} failed: ${status}")
+    endif()
+endforeach()
+execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${CACHED_OUT}" "${UNCACHED_OUT}"
+    RESULT_VARIABLE status)
+if(NOT status STREQUAL "0")
+    message(FATAL_ERROR "Cached and uncached reverb output differ")
+endif()
+file(REMOVE "${CACHED_OUT}" "${UNCACHED_OUT}")
