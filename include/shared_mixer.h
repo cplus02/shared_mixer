@@ -48,6 +48,14 @@ void sm_destroy(sm_mixer *mixer);
 sm_status sm_measure_lufs(uint32_t sample_rate_hz, const float *lr, uint32_t frames,
                           float *lufs);
 
+/* Offline only: the same measurement in pieces. Destroy at any time to cancel. */
+typedef struct sm_meter sm_meter;
+sm_status sm_meter_create(uint32_t sample_rate_hz, sm_meter **out);
+void sm_meter_destroy(sm_meter *meter);
+sm_status sm_meter_add(sm_meter *meter, const float *lr, uint32_t frames);
+/* Everything added so far. Silence returns -INFINITY for both. */
+sm_status sm_meter_read(const sm_meter *meter, float *lufs, float *true_peak_dbtp);
+
 /* Realtime, serialized per instance. Tail excludes delay. */
 uint32_t sm_delay_frames(const sm_mixer *mixer);
 uint32_t sm_max_tail_frames(const sm_mixer *mixer);

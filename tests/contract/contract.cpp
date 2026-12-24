@@ -123,6 +123,60 @@ void rejected(sm_mixer *m) {
     CHECK(sm_set_settings(m, &flat) == SM_ERR_STATE);
 }
 
+using Meter = std::unique_ptr<sm_meter, decltype(&sm_meter_destroy)>;
+
+Meter openMeter(U rate) {
+    sm_meter *p = nullptr;
+    CHECK(sm_meter_create(rate, &p) == SM_OK);
+    CHECK(p);
+    return Meter(p, sm_meter_destroy);
+}
+
+struct Reading { float lufs, truePeak; };
+
+Reading readMeter(const Meter &meter) {
+    Reading r{9, 9};
+    CHECK(sm_meter_read(meter.get(), &r.lufs, &r.truePeak) == SM_OK);
+    return r;
+}
+
+bool sameBits(float a, float b) { return !std::memcmp(&a, &b, sizeof a); }
+
+bool sameReading(const Reading &a, const Reading &b) {
+    return sameBits(a.lufs, b.lufs) && sameBits(a.truePeak, b.truePeak);
+}
+
+void meterErrors() {
+    sm_meter_destroy(nullptr);
+    CHECK(sm_meter_create(48000, nullptr) == SM_ERR_ARGUMENT);
+    auto meter = openMeter(48000), untouched = openMeter(48000);
+    for (U rate : {0u, 32000u, 47999u, 88200u, 192000u, UINT32_MAX}) {
+        sm_meter *out = meter.get();
+        CHECK(sm_meter_create(rate, &out) == SM_ERR_ARGUMENT && !out);
+    }
+    PCM signal(2*48000);
+    for (size_t i = 0; i < signal.size(); ++i) signal[i] = float(int(i%97)-48)/256;
+    for (auto *m : {meter.get(), untouched.get()})
+        CHECK(sm_meter_add(m, signal.data(), 48000) == SM_OK);
+    const Reading before = readMeter(meter);
+    CHECK(std::isfinite(before.lufs) && std::isfinite(before.truePeak));
+
+    CHECK(sm_meter_add(nullptr, signal.data(), 1) == SM_ERR_ARGUMENT);
+    CHECK(sm_meter_add(meter.get(), nullptr, 1) == SM_ERR_ARGUMENT);
+    CHECK(sm_meter_add(meter.get(), signal.data(), 0) == SM_ERR_ARGUMENT);
+    float lufs = 9, truePeak = 9;
+    CHECK(sm_meter_read(nullptr, &lufs, &truePeak) == SM_ERR_ARGUMENT);
+    CHECK(sm_meter_read(meter.get(), nullptr, &truePeak) == SM_ERR_ARGUMENT);
+    CHECK(sm_meter_read(meter.get(), &lufs, nullptr) == SM_ERR_ARGUMENT);
+    CHECK(lufs == 9 && truePeak == 9);
+
+    // Rejected arguments neither change the measurement nor lock the meter.
+    CHECK(sameReading(readMeter(meter), before));
+    for (auto *m : {meter.get(), untouched.get()})
+        CHECK(sm_meter_add(m, signal.data(), 48000) == SM_OK);
+    CHECK(sameReading(readMeter(meter), readMeter(untouched)));
+}
+
 void errors() {
     CHECK(flat.version == 1 && flat.master_gain == 1 && flat.width == 1);
     CHECK(flat.crossfeed == 0 && flat.reverb_mix == 0);
@@ -130,6 +184,7 @@ void errors() {
     CHECK(SM_LIBRARY_VERSION == 0x010200u && sm_library_version() == SM_LIBRARY_VERSION);
     CHECK(SM_API_VERSION == 1 && SM_SETTINGS_VERSION == 1);
     sm_destroy(nullptr);
+    meterErrors();
     float frame[2] = {}, lufs = 0;
     CHECK(sm_measure_lufs(0, frame, 1, &lufs) == SM_ERR_ARGUMENT);
     CHECK(sm_measure_lufs(48000, nullptr, 1, &lufs) == SM_ERR_ARGUMENT);
@@ -432,6 +487,91 @@ void loudness(U rate) {
     for (U i = 0; i < 2*n; ++i) near(reset.output.at(2*reset.delay+i), peak);
 }
 
+// Feed in chunks of the given sizes, cycling through them.
+void feed(const Meter &meter, const PCM &x, const std::vector<U> &sizes) {
+    size_t at = 0;
+    for (size_t k = 0; at < x.size()/2; ++k) {
+        const U n = U(std::min<size_t>(sizes[k % sizes.size()], x.size()/2-at));
+        CHECK(sm_meter_add(meter.get(), x.data()+2*at, n) == SM_OK);
+        at += n;
+    }
+}
+
+void metering(U rate) {
+    auto whole = [rate](const PCM &x) {
+        const Meter meter = openMeter(rate);
+        feed(meter, x, {U(x.size()/2)});
+        return readMeter(meter);
+    };
+
+    // Empty and silent meters.
+    for (const Reading &r : {readMeter(openMeter(rate)), whole(PCM(2*rate))})
+        CHECK(r.lufs == -inf && r.truePeak == -inf);
+
+    // Chunking must not change a bit, and loudness matches the one-shot scan.
+    // Noise with loud and quiet stretches exercises the relative gate.
+    PCM noise(2*(2*size_t(rate)+7));
+    U state = 0x9e3779b9u; // xorshift32
+    for (size_t i = 0; i < noise.size(); ++i) {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        const float level = i/rate % 2 ? 1.f/64 : 0.5f;
+        noise[i] = level*float(int(state >> 16) - 32768)/32768.f;
+    }
+    float lufs = 0;
+    CHECK(sm_measure_lufs(rate, noise.data(), U(noise.size()/2), &lufs) == SM_OK);
+    CHECK(std::isfinite(lufs));
+    const Reading reference = whole(noise);
+    CHECK(sameBits(reference.lufs, lufs) && std::isfinite(reference.truePeak));
+    for (const std::vector<U> &sizes : {std::vector<U>{1}, {64}, {333}, {4096}, {1, 4096, 64, 1025, 333}}) {
+        const Meter meter = openMeter(rate);
+        feed(meter, noise, sizes);
+        CHECK(sameReading(readMeter(meter), reference));
+    }
+
+    // Reading midway does not disturb what follows.
+    const Meter resumed = openMeter(rate);
+    const auto middle = noise.begin() + 2*(rate*7/10);
+    feed(resumed, PCM(noise.begin(), middle), {4096});
+    CHECK(sameReading(readMeter(resumed), readMeter(resumed)));
+    feed(resumed, PCM(middle, noise.end()), {4096});
+    CHECK(sameReading(readMeter(resumed), reference));
+
+    // A quarter-rate sine at 45 degrees only samples +-0.7071 (-3.01 dBFS)
+    // while the underlying waveform reaches 1.0, i.e. 0 dBTP. Tolerance as in
+    // EBU Tech 3341 true-peak cases: +0.2/-0.4 dB. Fade in to avoid overshoot.
+    for (U channel : {0u, 1u}) {
+        PCM sine(2*size_t(rate));
+        float samplePeak = 0;
+        for (U i = 0; i < rate; ++i) {
+            const U ramp = rate/10;
+            const double fade = i < ramp ? 0.5 - 0.5*std::cos(3.141592653589793*i/ramp) : 1;
+            sine[2*i+channel] = float(fade*std::sin(1.5707963267948966*(i%4) + 0.7853981633974483));
+            samplePeak = std::max(samplePeak, std::abs(sine[2*i+channel]));
+        }
+        near(float(20*std::log10(samplePeak)), -3.0103, 0.0001);
+        const float truePeak = whole(sine).truePeak;
+        std::printf("%u Hz channel %u true peak %.4f dBTP\n", rate, channel, truePeak);
+        CHECK(truePeak >= -0.4f && truePeak <= 0.2f);
+    }
+
+    // Input is sanitized like the protected path, and never modified.
+    PCM dirty = noise, safe = noise;
+    const float huge = std::numeric_limits<float>::max();
+    const float bad[] = {nanSample, inf, -inf, huge, -huge, 17, -17, -nanSample};
+    const float fixed[] = {0, 0, 0, 16, -16, 16, -16, 0};
+    for (size_t i = 0; i < 8; ++i) {
+        dirty[rate+i] = bad[i];
+        safe[rate+i] = fixed[i];
+    }
+    const PCM copy = dirty;
+    const Reading cleaned = whole(dirty);
+    same(dirty, copy);
+    CHECK(std::isfinite(cleaned.lufs) && std::isfinite(cleaned.truePeak));
+    CHECK(sameReading(cleaned, whole(safe)));
+}
+
 void gain(U rate) {
     U n = (rate+99)/100, cut = n/3;
     auto initial = flat;
@@ -675,6 +815,7 @@ void sound() {
     tails();
     for (U rate : rates) {
         loudness(rate);
+        metering(rate);
         gain(rate);
         reverseEq(rate);
         transitions(rate);

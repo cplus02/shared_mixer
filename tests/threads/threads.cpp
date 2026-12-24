@@ -1,6 +1,7 @@
-// Concurrent first use of the C API: separate mixers and loudness scans must not
-// share unsynchronized state (docs/API.md). The threaded phase runs before any
-// other sm_* call, so it covers first-time initialization. Run under TSan too.
+// Concurrent first use of the C API: separate mixers, loudness scans and meters
+// must not share unsynchronized state (docs/API.md). The threaded phase runs
+// before any other sm_* call, so it covers first-time initialization. Run under
+// TSan too.
 #include "../runtime/common.h"
 
 #include <algorithm>
@@ -27,7 +28,7 @@ constexpr Config configs[threads] = {
 
 struct Result {
     std::vector<float> pcm; // processed, then drained
-    float lufs = 0;
+    float lufs = 0, meterLufs = 0, truePeak = 0; // meter is fed in pieces
 };
 
 Result render(int index) {
@@ -45,6 +46,24 @@ Result render(int index) {
     CHECK(sm_create(SM_API_VERSION, c.hz, capacity, 0, &c.settings, &m) == SM_OK);
     CHECK(sm_measure_lufs(c.hz, result.pcm.data(), c.hz, &result.lufs) == SM_OK);
     CHECK(std::isfinite(result.lufs));
+    // Meter the input before the mixer overwrites it. Keep this loop tight and
+    // initialize more meters inside it: TSan can only report an unlocked add
+    // while it still has the history of both racing accesses.
+    sm_meter *meter = nullptr;
+    CHECK(sm_meter_create(c.hz, &meter) == SM_OK);
+    for (uint32_t i = 0; i < c.hz; i += c.block) {
+        CHECK(sm_meter_add(meter, &result.pcm[2*size_t(i)],
+                           std::min(c.block, c.hz - i)) == SM_OK);
+        if (i % (c.hz/10) < c.block) {
+            sm_meter *other = nullptr;
+            CHECK(sm_meter_create(c.hz, &other) == SM_OK);
+            sm_meter_destroy(other);
+        }
+    }
+    CHECK(sm_meter_read(meter, &result.meterLufs, &result.truePeak) == SM_OK);
+    CHECK(!std::memcmp(&result.meterLufs, &result.lufs, sizeof result.lufs));
+    CHECK(std::isfinite(result.truePeak));
+    sm_meter_destroy(meter);
     for (uint32_t i = 0; i < c.hz; i += c.block)
         CHECK(sm_process_interleaved(m, &result.pcm[2*size_t(i)],
                                      std::min(c.block, c.hz - i)) == SM_OK);
@@ -60,7 +79,9 @@ Result render(int index) {
 bool identical(const Result &a, const Result &b) {
     return a.pcm.size() == b.pcm.size() &&
         !std::memcmp(a.pcm.data(), b.pcm.data(), a.pcm.size()*sizeof(float)) &&
-        !std::memcmp(&a.lufs, &b.lufs, sizeof a.lufs);
+        !std::memcmp(&a.lufs, &b.lufs, sizeof a.lufs) &&
+        !std::memcmp(&a.meterLufs, &b.meterLufs, sizeof a.meterLufs) &&
+        !std::memcmp(&a.truePeak, &b.truePeak, sizeof a.truePeak);
 }
 } // namespace
 

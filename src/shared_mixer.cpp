@@ -210,30 +210,130 @@ static bool supportedRate(uint32_t rate) {
     return rate == 44100 || rate == 48000 || rate == 96000;
 }
 
+namespace {
+// libebur128 1.2.6 rewrites shared gate tables in ebur128_init and reads them
+// while adding and gating, so every libebur128 call holds this lock.
+// Offline only; rendering never takes it.
+std::mutex ebur128Lock;
+
+sm_status meterStatus(int status) {
+    if (status == EBUR128_SUCCESS) return SM_OK;
+    return status == EBUR128_ERROR_NOMEM ? SM_ERR_MEMORY : SM_ERR_FAULT;
+}
+} // namespace
+
+struct sm_meter {
+    ebur128_state *state = nullptr;
+    bool failed = false;
+
+    sm_meter() = default;
+    sm_meter(const sm_meter &) = delete;
+    sm_meter &operator=(const sm_meter &) = delete;
+    ~sm_meter() {
+        if (!state) return;
+        try {
+            std::lock_guard<std::mutex> lock(ebur128Lock);
+            ebur128_destroy(&state);
+        } catch (...) {}
+    }
+
+    sm_status open(uint32_t rate, int mode) {
+        std::lock_guard<std::mutex> lock(ebur128Lock);
+        state = ebur128_init(2, rate, mode);
+        return state ? SM_OK : SM_ERR_MEMORY;
+    }
+
+    sm_status add(const float *lr, uint32_t frames) {
+        std::array<float, 2048> block;
+        while (frames) {
+            const auto n = std::min(frames, 1024u);
+            for (uint32_t i = 0; i < 2*n; ++i) block[i] = clean(*lr++);
+            // One block per lock, so concurrent measurements interleave.
+            std::lock_guard<std::mutex> lock(ebur128Lock);
+            const int status = ebur128_add_frames_float(state, block.data(), n);
+            if (status != EBUR128_SUCCESS) return meterStatus(status);
+            frames -= n;
+        }
+        return SM_OK;
+    }
+
+    sm_status loudness(float *lufs) const {
+        std::lock_guard<std::mutex> lock(ebur128Lock);
+        double result = 0;
+        const int status = ebur128_loudness_global(state, &result);
+        if (status == EBUR128_SUCCESS) *lufs = static_cast<float>(result);
+        return meterStatus(status);
+    }
+
+    sm_status truePeak(float *dbtp) const {
+        std::lock_guard<std::mutex> lock(ebur128Lock);
+        double highest = 0;
+        for (unsigned c = 0; c < 2; ++c) {
+            double value = 0;
+            const int status = ebur128_true_peak(state, c, &value);
+            if (status != EBUR128_SUCCESS) return meterStatus(status);
+            highest = std::max(highest, value);
+        }
+        *dbtp = highest > 0 ? static_cast<float>(20*std::log10(highest)) : -INFINITY;
+        return SM_OK;
+    }
+};
+
 sm_status sm_measure_lufs(uint32_t rate, const float *lr, uint32_t frames, float *lufs) {
     if (!supportedRate(rate) || !lr || !frames || !lufs) return SM_ERR_ARGUMENT;
     try {
-        // libebur128 1.2.6 rewrites shared gate tables during initialization.
-        // Serialize offline scans only; rendering never takes this lock.
-        static std::mutex scans;
-        std::lock_guard<std::mutex> lock(scans);
-        auto *meter = ebur128_init(2, rate, EBUR128_MODE_I);
-        if (!meter) return SM_ERR_MEMORY;
-        std::array<float, 2048> block;
-        int status = EBUR128_SUCCESS;
-        while (frames && status == EBUR128_SUCCESS) {
-            const auto n = std::min(frames, 1024u);
-            for (uint32_t i = 0; i < 2*n; ++i) block[i] = clean(*lr++);
-            status = ebur128_add_frames_float(meter, block.data(), n);
-            frames -= n;
+        sm_meter meter;
+        auto status = meter.open(rate, EBUR128_MODE_I); // no true peak: keep it fast
+        if (status == SM_OK) status = meter.add(lr, frames);
+        if (status == SM_OK) status = meter.loudness(lufs);
+        return status;
+    } catch (...) {
+        return SM_ERR_FAULT;
+    }
+}
+
+sm_status sm_meter_create(uint32_t rate, sm_meter **out) {
+    if (!out) return SM_ERR_ARGUMENT;
+    *out = nullptr;
+    if (!supportedRate(rate)) return SM_ERR_ARGUMENT;
+    try {
+        auto meter = std::make_unique<sm_meter>();
+        const auto status = meter->open(rate, EBUR128_MODE_I | EBUR128_MODE_TRUE_PEAK);
+        if (status == SM_OK) *out = meter.release();
+        return status;
+    } catch (const std::bad_alloc &) {
+        return SM_ERR_MEMORY;
+    } catch (...) {
+        return SM_ERR_FAULT;
+    }
+}
+
+void sm_meter_destroy(sm_meter *meter) { delete meter; }
+
+sm_status sm_meter_add(sm_meter *meter, const float *lr, uint32_t frames) {
+    if (!meter || !lr || !frames) return SM_ERR_ARGUMENT;
+    if (meter->failed) return SM_ERR_FAULT;
+    sm_status status = SM_ERR_FAULT;
+    try {
+        status = meter->add(lr, frames);
+    } catch (...) {}
+    // A partly added input cannot be resumed.
+    meter->failed = status != SM_OK;
+    return status;
+}
+
+sm_status sm_meter_read(const sm_meter *meter, float *lufs, float *true_peak_dbtp) {
+    if (!meter || !lufs || !true_peak_dbtp) return SM_ERR_ARGUMENT;
+    if (meter->failed) return SM_ERR_FAULT;
+    try {
+        float loudness = 0, truePeak = 0;
+        auto status = meter->loudness(&loudness);
+        if (status == SM_OK) status = meter->truePeak(&truePeak);
+        if (status == SM_OK) {
+            *lufs = loudness;
+            *true_peak_dbtp = truePeak;
         }
-        double result = 0;
-        if (status == EBUR128_SUCCESS) status = ebur128_loudness_global(meter, &result);
-        ebur128_destroy(&meter);
-        if (status == EBUR128_ERROR_NOMEM) return SM_ERR_MEMORY;
-        if (status != EBUR128_SUCCESS) return SM_ERR_FAULT;
-        *lufs = static_cast<float>(result);
-        return SM_OK;
+        return status;
     } catch (...) {
         return SM_ERR_FAULT;
     }

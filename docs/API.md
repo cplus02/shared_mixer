@@ -15,7 +15,7 @@ sm_status open_player(sm_mixer **out) {
 - `sm_library_version()` 回傳庫編譯時的 `SM_LIBRARY_VERSION`（`0x00MMmmpp`），任何執行緒皆可呼叫。與標頭巨集比對，可發現連結到過期的二進位檔；它和 API、設定版本分開。
 - `out` 必填，先寫 NULL。先比對 API 版本，再讀 `initial` 首欄設定版本，版本相符才讀其餘欄位。兩者各自精確匹配，否則 `SM_ERR_VERSION`。v1 凍結布局與簽名；持久化按欄位存設定及版本，不存結構記憶體或實例。
 - 取樣率 44100、48000 或 96000 Hz；`max_frames` 1–65536；`full_bypass` 只收 0 或 1。建立時檢查所有容量運算及後端限制，不能讓後端偷偷套預設值。失敗回收部分資源，不交付半成品。
-- 建立時配置並初始化所有工作區、延遲線與切換所需狀態，包含預設關閉的效果。只在非即時端建立、銷毀；`sm_destroy(NULL)` 無作用。除離線 `sm_measure_lufs` 外，其餘呼叫不配置、不釋放、不等鎖、不做 I/O。C++ 例外不得跨界，建立須能攔截配置失敗。
+- 建立時配置並初始化所有工作區、延遲線與切換所需狀態，包含預設關閉的效果。只在非即時端建立、銷毀；`sm_destroy(NULL)` 無作用。除離線 `sm_measure_lufs` 與 `sm_meter_*` 外，其餘呼叫不配置、不釋放、不等鎖、不做 I/O。C++ 例外不得跨界，建立須能攔截配置失敗。
 - 每條播放或離線串流獨占一個實例，含查詢在內不可並行或重入。宿主在音訊區段邊界依序送入快照；庫複製設定，不保留宿主指標。更換取樣率、容量或旁路模式須另建實例，安全交接後才回收舊實例。
 
 ## 設定與訊號
@@ -45,9 +45,34 @@ sm_status open_player(sm_mixer **out) {
 
 ## 曲目間音量平衡（選用）
 
-1. 在非即時執行緒呼叫 `sm_measure_lufs(rate, lr, frames, &measured)`，傳入整曲混音前的立體聲交錯 PCM（至少一幀，取樣率同上）。輸入先依受保護路徑淨化，再由 libebur128 量測整體響度。靜音、低於閘值或不足 400 ms 回 `SM_OK` 和負無限大。分析會配置記憶體且掃描間互斥，不可在音訊回呼執行。可快取結果，不要平均分段 LUFS。
+1. 在非即時執行緒呼叫 `sm_measure_lufs(rate, lr, frames, &measured)`，傳入整曲混音前的立體聲交錯 PCM（至少一幀，取樣率同上）。輸入先依受保護路徑淨化，再由 libebur128 量測整體響度。靜音、低於閘值或不足 400 ms 回 `SM_OK` 和負無限大。分析會配置記憶體並上鎖，不可在音訊回呼執行。可快取結果，不要平均分段 LUFS。
 2. 逐曲呼叫 `sm_set_track_loudness(m, measured, -18.0f)`，只在量測成功時使用結果。實測值接受 −70 至 +60 LUFS，負無限大表示關閉（預設）。目標 −36 至 −10 LUFS，−18 是範例。增益為目標減實測，最多提升 12 dB。曲內不追蹤強弱；增益上限、聆聽效果、主音量與限幅都可能讓實際輸出偏離目標。
 3. 設定獨立於 `sm_settings`，沿用 10 ms 平滑、旁路與排空規則。`sm_reset` 保留並立即套用目標，適合跳播。換歌若正在排空，先重設再設定新值；若希望從第一幀就生效，設定後再重設。未分析的歌也要明確送 `-INFINITY` 關閉，避免沿用前曲增益。
+
+### 分段量測與真峰值
+
+長曲或需要可取消時改用 meter。邊解碼邊加入，不必把整首放進記憶體。
+
+```c
+sm_meter *meter = NULL;
+float lufs, true_peak_dbtp;
+sm_status status = sm_meter_create(48000, &meter);
+while (status == SM_OK && (frames = decode(lr)) > 0) /* decode: 宿主提供 */
+    status = sm_meter_add(meter, lr, frames);
+if (status == SM_OK)
+    status = sm_meter_read(meter, &lufs, &true_peak_dbtp);
+sm_meter_destroy(meter);
+```
+
+- 同一段輸入不論如何分段，`lufs` 與整首呼叫一次 `sm_measure_lufs` 逐位元相同；真峰值也不受分段影響。
+- 全部只在非即時端使用，不可在音訊回呼呼叫。要取消就直接 `sm_meter_destroy`；`sm_meter_destroy(NULL)` 無作用。
+- 同一個 meter 不可並行使用。不同 meter 與 mixer 可並行；量測之間每 1024 幀輪流上鎖。
+- `sm_meter_create`：取樣率限制同上。`out` 必填，先寫 NULL。配置失敗回 `SM_ERR_MEMORY`。
+- `sm_meter_add`：`frames` 至少 1，不修改輸入，淨化規則同上。參數錯誤回 `SM_ERR_ARGUMENT`，meter 照常可用。其他失敗回實際錯誤，之後 `add`、`read` 一律回 `SM_ERR_FAULT`，只能銷毀重建。
+- `sm_meter_read`：兩個輸出指標都必填，失敗時不寫入。可重複讀，之後仍可繼續加入。`lufs` 規則同 `sm_measure_lufs`。
+- `true_peak_dbtp` 是兩聲道真峰值的最大值（dBTP）。沒有資料或全靜音回負無限大。
+- 真峰值量的是**混音前輸入**，不是核心輸出。要量成品，就把成品 PCM 送進 meter。
+- 真峰值是估計值：44.1／48 kHz 四倍、96 kHz 兩倍超取樣。最後幾個樣本之間的峰值可能漏算。
 
 ## 處理、排空與重設
 
