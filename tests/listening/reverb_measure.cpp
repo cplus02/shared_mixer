@@ -3,6 +3,12 @@
  * RT60 is in seconds. The other columns are full-wet output minus dry input in LU,
  * for pink noise (L = R), pink noise (L != R) and white noise (L != R).
  *
+ *   reverb_measure --c80 ROOM_MS RT20 [ROOM_MS RT20 ...]
+ * prints the clarity C80 (ISO 3382-1) in dB of the dry/wet blend the core uses,
+ * dry*(1-MIX) + wet*MIX, for MIX = 0.10 to 0.60, then of the reverb alone (wet_only).
+ * The value is broadband (no band filtering). The reverb is modulated, so the impulse
+ * response only describes the state right after a reset.
+ *
  * Build from the repository root (same floating-point flags as CMakeLists.txt):
  *   cmake -S . -B "$build" -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
  *   cmake --build "$build"
@@ -17,6 +23,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 #include <signalsmith-basics/reverb.h>
@@ -119,6 +126,35 @@ double rt60(const std::vector<float> &lr, size_t start) {
     return 2*(reach(-35) - reach(-5));
 }
 
+// Energy before 80 ms over energy from 80 ms on, in dB, of (1-mix)*pulse + mix*wet.
+// wet[c] is the interleaved stereo response to a unit pulse at frame 0 of channel c.
+// Both responses and both output channels are summed.
+double c80(const std::vector<float> (&wet)[2], double mix) {
+    const size_t split = 2*(kRate*80/1000); // interleaved index of 80 ms
+    double early = 0, late = 0;
+    for (size_t c = 0; c < 2; ++c)
+        for (size_t i = 0; i < wet[c].size(); ++i) {
+            double h = mix*wet[c][i];
+            if (i == c) h += 1 - mix; // the dry pulse
+            (i < split ? early : late) += h*h;
+        }
+    return 10*std::log10(early/late);
+}
+
+bool clarity(double roomMs, double rt20) {
+    std::vector<float> wet[2];
+    for (size_t c = 0; c < 2; ++c) {
+        std::vector<float> pulse(2*static_cast<size_t>(std::max(12.0, 9*rt20)*kRate));
+        pulse[c] = 1;
+        if (!render(roomMs, rt20, pulse, wet[c])) return false;
+    }
+    std::printf("roomMs=%g rt20=%g", roomMs, rt20);
+    for (int percent = 10; percent <= 60; percent += 5)
+        std::printf(" %.2f=%.1f", percent/100.0, c80(wet, percent/100.0));
+    std::printf(" wet_only=%.1f\n", c80(wet, 1));
+    return true;
+}
+
 // Integrated loudness, skipping the first 5 s while the reverb builds up.
 bool loudness(const std::vector<float> &lr, float &lufs) {
     const size_t skip = 5*kRate;
@@ -141,12 +177,22 @@ bool difference(const std::vector<float> &dry, const std::vector<float> &wet, do
 } // namespace
 
 int main(int argc, char **argv) {
-    const char *usage = "usage: reverb_measure ROOM_MS(10..200) RT20(0.01..30) [ROOM_MS RT20 ...]";
+    const char *usage =
+        "usage: reverb_measure [--c80] ROOM_MS(10..200) RT20(0.01..30) [ROOM_MS RT20 ...]";
+    const bool clarityOnly = argc > 1 && !std::strcmp(argv[1], "--c80");
+    if (clarityOnly) --argc, ++argv;
     if (argc < 3 || argc % 2 == 0) return fail(usage);
     std::vector<double> args(argc - 1);
     for (int i = 0; i < argc - 1; i += 2)
         if (!parse(argv[i + 1], 10, 200, args[i]) || !parse(argv[i + 2], 0.01, 30, args[i + 1]))
             return fail(usage);
+
+    if (clarityOnly) {
+        for (size_t i = 0; i < args.size(); i += 2)
+            if (!clarity(args[i], args[i + 1])) return fail("cannot configure reverb");
+        if (std::fflush(stdout)) return fail("cannot write output");
+        return 0;
+    }
 
     const std::vector<float> signals[] = {
         pink(20*kRate, 1, true), pink(20*kRate, 2, false), white(20*kRate, 3)};
