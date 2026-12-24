@@ -1,0 +1,6 @@
+add_executable(sm_contract_test contract.cpp)
+target_compile_features(sm_contract_test PRIVATE cxx_std_17)
+target_link_libraries(sm_contract_test PRIVATE shared_mixer)
+foreach(group IN ITEMS errors bypass streaming sound)
+    add_test(NAME sm_contract_${group} COMMAND sm_contract_test ${group})
+endforeach()

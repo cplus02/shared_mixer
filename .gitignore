@@ -1,0 +1,12 @@
+# OS
+.DS_Store
+
+# 建置產物
+/build/
+.build/
+
+# Graphify 產物（含本機絕對路徑，不進 repo）
+/graphify-out/
+
+# Agent 本機狀態
+/.pi/

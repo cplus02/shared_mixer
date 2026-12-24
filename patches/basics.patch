@@ -1,0 +1,10 @@
+--- a/basics/include/signalsmith-basics/reverb.h
++++ b/basics/include/signalsmith-basics/reverb.h
+@@ -126,6 +126,7 @@
+ 		delay1.reset();
+ 		delay2.reset();
+ 		delay3.reset();
++		delay4.reset();
+ 		delayFeedback.reset();
+ 		delayEarly.reset();
+ 		

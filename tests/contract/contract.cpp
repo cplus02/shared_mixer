@@ -1,0 +1,628 @@
+#include <shared_mixer.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <vector>
+
+namespace {
+using U = uint32_t;
+using PCM = std::vector<float>;
+using Mixer = std::unique_ptr<sm_mixer, decltype(&sm_destroy)>;
+constexpr sm_settings flat = SM_SETTINGS_DEFAULT;
+constexpr float inf = std::numeric_limits<float>::infinity();
+constexpr float nanSample = std::numeric_limits<float>::quiet_NaN();
+constexpr U rates[] = {44100, 48000, 96000};
+
+#define CHECK(expr) do { if (!(expr)) { \
+    std::fprintf(stderr, "%s:%d: %s\n", __func__, __LINE__, #expr); \
+    std::exit(1); } } while (false)
+
+Mixer open(U rate, sm_settings settings = flat, U bypass = 0, U capacity = 4096) {
+    sm_mixer *p = nullptr;
+    CHECK(sm_create(SM_API_VERSION, rate, capacity, bypass, &settings, &p) == SM_OK);
+    CHECK(p);
+    return Mixer(p, sm_destroy);
+}
+
+void same(const PCM &a, const PCM &b) {
+    CHECK(a.size() == b.size());
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::memcmp(&a[i], &b[i], sizeof(float))) {
+            std::fprintf(stderr, "frame %zu channel %zu: %a vs %a\n", i/2, i%2, a[i], b[i]);
+            std::exit(1);
+        }
+    }
+}
+
+void near(float actual, double expected, double tolerance = 0.00001) {
+    if (!(std::abs(actual - expected) <= tolerance)) {
+        std::fprintf(stderr, "got %.9g, expected %.9g +/- %g\n", actual, expected, tolerance);
+        std::exit(1);
+    }
+}
+
+enum Layout { interleaved, planar, alternating };
+// One uninterrupted timeline. Each call may switch layout, even during drain.
+struct Stream {
+    sm_mixer *m;
+    U block, delay, tail;
+    Layout layout;
+    bool split = false;
+    PCM output, lr, left, right;
+
+    Stream(const Mixer &p, U n = 4096, Layout format = interleaved)
+        : m(p.get()), block(n), delay(sm_delay_frames(m)), tail(sm_max_tail_frames(m)),
+          layout(format), lr(2*n+1), left(n+1), right(n+1) {}
+
+    void push(const PCM &input) {
+        CHECK(input.size()%2 == 0);
+        for (size_t i = 0; i < input.size(); i += 2*block)
+            step(input.data()+i, std::min<size_t>(block, (input.size()-i)/2));
+    }
+
+    bool step(const float *input, U n) {
+        split = layout == planar || (layout == alternating && !split);
+        lr[2*n] = left[n] = right[n] = 99;
+        if (input) {
+            std::memcpy(lr.data(), input, 2*n*sizeof(float));
+        } else {
+            std::fill_n(lr.data(), 2*n, 99);
+        }
+        if (split) for (U i = 0; i < n; ++i) {
+            left[i] = lr[2*i];
+            right[i] = lr[2*i+1];
+        }
+        U written = n, done = 0;
+        if (input) {
+            CHECK((split ? sm_process_planar(m, left.data(), right.data(), n)
+                         : sm_process_interleaved(m, lr.data(), n)) == SM_OK);
+        } else {
+            written = done = UINT32_MAX;
+            CHECK((split ? sm_drain_planar(m, left.data(), right.data(), n, &written, &done)
+                         : sm_drain_interleaved(m, lr.data(), n, &written, &done)) == SM_OK);
+            CHECK(done <= 1 && written <= n && (done || written == n));
+        }
+        CHECK(lr[2*n] == 99 && left[n] == 99 && right[n] == 99);
+        if (split) for (U i = 0; i < n; ++i) {
+            lr[2*i] = left[i];
+            lr[2*i+1] = right[i];
+        }
+        for (U i = 2*written; i < 2*n; ++i) CHECK(lr[i] == 0);
+        output.insert(output.end(), lr.begin(), lr.begin()+2*written);
+        return done != 0;
+    }
+
+    void finish() {
+        size_t start = output.size();
+        size_t limit = start ? size_t(delay)+tail : 0;
+        bool done;
+        do {
+            done = step(nullptr, block);
+            CHECK((output.size()-start)/2 <= limit);
+            if (!done) CHECK((output.size()-start)/2 < limit);
+        } while (!done);
+        if (start) CHECK((output.size()-start)/2 >= delay);
+        size_t end = output.size();
+        CHECK(step(nullptr, block) && output.size() == end);
+        CHECK(delay == sm_delay_frames(m) && tail == sm_max_tail_frames(m));
+    }
+};
+
+void rejected(sm_mixer *m) {
+    float a[] = {1, 2}, b[] = {3, 4};
+    CHECK(sm_process_planar(m, a, b, 2) == SM_ERR_STATE);
+    CHECK(a[0] == 0 && a[1] == 0 && b[0] == 0 && b[1] == 0);
+    a[0] = a[1] = 1;
+    CHECK(sm_process_interleaved(m, a, 1) == SM_ERR_STATE);
+    CHECK(a[0] == 0 && a[1] == 0);
+    CHECK(sm_set_settings(m, &flat) == SM_ERR_STATE);
+}
+
+void errors() {
+    CHECK(flat.version == 1 && flat.master_gain == 1 && flat.width == 1);
+    CHECK(flat.crossfeed == 0 && flat.reverb_mix == 0);
+    for (float db : flat.eq_db) CHECK(db == 0);
+    sm_destroy(nullptr);
+    float frame[2] = {}, lufs = 0;
+    CHECK(sm_measure_lufs(0, frame, 1, &lufs) == SM_ERR_ARGUMENT);
+    CHECK(sm_measure_lufs(48000, nullptr, 1, &lufs) == SM_ERR_ARGUMENT);
+    CHECK(sm_measure_lufs(48000, frame, 1, nullptr) == SM_ERR_ARGUMENT);
+    CHECK(sm_set_track_loudness(nullptr, -20, -18) == SM_ERR_ARGUMENT);
+    auto track = open(48000);
+    for (float measured : {nanSample, inf})
+        CHECK(sm_set_track_loudness(track.get(), measured, -18) == SM_ERR_ARGUMENT);
+    for (float target : {nanSample, inf, -inf, std::nextafter(-36.f, -inf), std::nextafter(-10.f, inf)})
+        CHECK(sm_set_track_loudness(track.get(), -20, target) == SM_ERR_ARGUMENT);
+    for (float target : {-36.f, -10.f})
+        CHECK(sm_set_track_loudness(track.get(), -20, target) == SM_OK);
+    CHECK(sm_reset(nullptr) == SM_ERR_ARGUMENT);
+    CHECK(sm_set_settings(nullptr, &flat) == SM_ERR_ARGUMENT);
+    CHECK(sm_create(1, 48000, 2, 0, &flat, nullptr) == SM_ERR_ARGUMENT);
+    for (U bypass : {0u, 1u}) {
+        auto p = open(48000, flat, bypass, 2);
+        auto m = p.get();
+        auto fail = [&](U api, U rate, U cap, U mode, const sm_settings *s, sm_status error) {
+            sm_mixer *out = m;
+            CHECK(sm_create(api, rate, cap, mode, s, &out) == error && !out);
+        };
+        for (U v : {0u, 2u, UINT32_MAX}) {
+            fail(v, 48000, 2, bypass, &flat, SM_ERR_VERSION);
+            auto bad = flat;
+            bad.version = v;
+            bad.width = nanSample;
+            fail(1, 48000, 2, bypass, &bad, SM_ERR_VERSION);
+            CHECK(sm_set_settings(m, &bad) == SM_ERR_VERSION);
+        }
+        for (U rate : {0u, 32000u, 47999u, 88200u, 192000u, UINT32_MAX})
+            fail(1, rate, 2, bypass, &flat, SM_ERR_ARGUMENT);
+        for (U n : {0u, 65537u, UINT32_MAX}) fail(1, 48000, n, bypass, &flat, SM_ERR_ARGUMENT);
+        fail(1, 48000, 2, 2, &flat, SM_ERR_ARGUMENT);
+        fail(1, 48000, 2, bypass, nullptr, SM_ERR_ARGUMENT);
+        CHECK(sm_set_settings(m, nullptr) == SM_ERR_ARGUMENT);
+        auto invalid = [&](sm_settings s) {
+            fail(1, 48000, 2, bypass, &s, SM_ERR_ARGUMENT);
+            CHECK(sm_set_settings(m, &s) == SM_ERR_ARGUMENT);
+        };
+        for (U i = 0; i < 13; ++i) {
+            auto s = flat;
+            float &field = i < 10 ? s.eq_db[i] : i == 10 ? s.reverb_mix : i == 11 ? s.width : s.master_gain;
+            float low = i < 10 ? -12 : 0, high = i < 10 ? 12 : i == 10 ? 1 : 2;
+            for (float x : {nanSample, inf, -inf, std::nextafter(low, -inf), std::nextafter(high, inf)}) {
+                field = x;
+                invalid(s);
+            }
+            for (float x : {low, high}) {
+                field = x;
+                CHECK(sm_set_settings(m, &s) == SM_OK);
+            }
+        }
+        auto bad = flat;
+        bad.crossfeed = 2;
+        invalid(bad);
+        float a[6] = {9,9,9,9,9,9}, b[3] = {9,9,9};
+        U w = 5, d = 5;
+        for (U n : {0u, 3u, UINT32_MAX}) {
+            CHECK(sm_process_planar(m, a, b, n) == SM_ERR_ARGUMENT);
+            CHECK(sm_process_interleaved(m, a, n) == SM_ERR_ARGUMENT);
+            CHECK(sm_drain_planar(m, a, b, n, &w, &d) == SM_ERR_ARGUMENT && !w && !d);
+            w = d = 5;
+            CHECK(sm_drain_interleaved(m, a, n, &w, &d) == SM_ERR_ARGUMENT && !w && !d);
+            for (float x : a) CHECK(x == 9);
+            for (float x : b) CHECK(x == 9);
+        }
+        CHECK(sm_process_planar(m, nullptr, b, 2) == SM_ERR_ARGUMENT);
+        CHECK(sm_process_planar(m, a, nullptr, 2) == SM_ERR_ARGUMENT);
+        CHECK(sm_process_interleaved(m, nullptr, 2) == SM_ERR_ARGUMENT);
+        CHECK(sm_process_interleaved(nullptr, a, 2) == SM_ERR_ARGUMENT);
+        CHECK(sm_process_planar(nullptr, a, b, 2) == SM_ERR_ARGUMENT);
+        CHECK(sm_drain_planar(m, nullptr, b, 2, &w, &d) == SM_ERR_ARGUMENT);
+        CHECK(sm_drain_planar(m, a, nullptr, 2, &w, &d) == SM_ERR_ARGUMENT);
+        CHECK(sm_drain_interleaved(m, nullptr, 2, &w, &d) == SM_ERR_ARGUMENT);
+        CHECK(sm_drain_interleaved(nullptr, a, 2, &w, &d) == SM_ERR_ARGUMENT);
+        CHECK(sm_drain_planar(nullptr, a, b, 2, &w, &d) == SM_ERR_ARGUMENT);
+        for (bool missingDone : {true, false}) {
+            std::fill_n(a, 6, 9);
+            std::fill_n(b, 3, 9);
+            U *wp = missingDone ? &w : nullptr, *dp = missingDone ? nullptr : &d;
+            w = d = 9;
+            CHECK(sm_drain_planar(m, a, b, 2, wp, dp) == SM_ERR_ARGUMENT);
+            CHECK(!(missingDone ? w : d) && !a[0] && !a[1] && !b[0] && !b[1]);
+            CHECK(a[2] == 9 && b[2] == 9);
+            std::fill_n(a, 6, 9);
+            w = d = 9;
+            CHECK(sm_drain_interleaved(m, a, 2, wp, dp) == SM_ERR_ARGUMENT);
+            CHECK(!(missingDone ? w : d) && !a[0] && !a[1] && !a[2] && !a[3] && a[4] == 9);
+        }
+        Stream empty(p, 2, alternating);
+        empty.finish();
+        rejected(m);
+        CHECK(sm_reset(m) == SM_OK);
+        CHECK(sm_process_interleaved(m, a, 2) == SM_OK);
+        for (U cap : {1u, 65536u}) {
+            auto edge = open(48000, flat, bypass, cap);
+            Stream(edge, cap).push(PCM(2*cap));
+        }
+    }
+}
+
+sm_settings effects() {
+    auto s = flat;
+    s.eq_db[1] = -5;
+    s.eq_db[7] = 6;
+    s.reverb_mix = 0.5f;
+    s.width = 1.5f;
+    s.crossfeed = 1;
+    s.master_gain = 0.75f;
+    return s;
+}
+
+PCM tone(U rate, U frames, double hz = 500) {
+    PCM x(2*frames);
+    for (U i = 0; i < frames; ++i)
+        x[2*i] = float(0.05*std::sin(6.283185307179586*hz*i/rate));
+    return x;
+}
+
+void bypass() {
+    for (U rate : rates) {
+        auto s = effects();
+        s.master_gain = 0;
+        auto p = open(rate, s, 1);
+        PCM signal = {nanSample, -nanSample, inf, -inf, 0.f, -0.f, 100, -200};
+        U payload = 0x7fc12345;
+        std::memcpy(signal.data(), &payload, sizeof payload);
+        for (Layout layout : {planar, interleaved, alternating}) {
+            CHECK(sm_reset(p.get()) == SM_OK);
+            Stream stream(p, 3, layout);
+            CHECK(!stream.delay && !stream.tail);
+            stream.push(signal);
+            CHECK(sm_set_settings(p.get(), &flat) == SM_OK);
+            stream.push(signal);
+            stream.finish();
+            PCM twice = signal;
+            twice.insert(twice.end(), signal.begin(), signal.end());
+            same(twice, stream.output);
+            rejected(p.get());
+        }
+    }
+}
+
+void bounded(const PCM &x) {
+    for (float sample : x) CHECK(std::isfinite(sample) && std::abs(sample) <= 1);
+}
+
+void streaming() {
+    for (U rate : rates) {
+        auto signal = tone(rate, rate/3+11);
+        for (size_t i = 1; i < signal.size(); i += 2) signal[i] = float(int(i%23)-11)/32;
+        signal.back() = -4;
+        auto render = [&](U block, Layout layout, bool injectErrors) {
+            auto p = open(rate, effects());
+            Stream run(p, block, layout);
+            CHECK(run.delay > 0 && run.tail <= rate*4);
+            run.push(signal);
+            auto target = flat;
+            target.master_gain = 0;
+            CHECK(sm_set_settings(p.get(), &target) == SM_OK);
+            run.push(PCM(274, 0.1f));
+            if (injectErrors) {
+                auto bad = effects();
+                bad.master_gain = inf;
+                CHECK(sm_set_settings(p.get(), &bad) == SM_ERR_ARGUMENT);
+                U written, done;
+                float buf[2] = {};
+                CHECK(sm_drain_interleaved(p.get(), buf, 0, &written, &done) == SM_ERR_ARGUMENT);
+                CHECK(sm_process_planar(p.get(), buf, nullptr, 1) == SM_ERR_ARGUMENT);
+            }
+            run.push(PCM(100, -0.2f));
+            auto next = effects();
+            CHECK(sm_set_settings(p.get(), &next) == SM_OK);
+            run.push(signal);
+            run.finish();
+            bounded(run.output);
+            rejected(p.get());
+            if (!injectErrors) std::printf("%u Hz D=%u T=%u drained=%zu\n", rate, run.delay,
+                run.tail, run.output.size()/2-signal.size()-187);
+            return run.output;
+        };
+        auto reference = render(4096, interleaved, false);
+        same(reference, render(1, planar, true));
+        same(reference, render(64, alternating, true));
+        same(reference, render(333, interleaved, true));
+
+        // Interrupt an active tail and a ramp. The accepted snapshot must be owned.
+        auto p = open(rate, effects());
+        auto target = effects();
+        target.eq_db[4] = 4;
+        target.width = 0.6f;
+        auto fresh = open(rate, target);
+        Stream clean(fresh);
+        clean.push(signal);
+        clean.finish();
+        for (bool drain : {false, true}) {
+            CHECK(sm_reset(p.get()) == SM_OK);
+            Stream dirty(p);
+            dirty.push(signal);
+            auto copy = target;
+            CHECK(sm_set_settings(p.get(), &flat) == SM_OK);
+            dirty.push(PCM(150, 2));
+            CHECK(sm_set_settings(p.get(), &copy) == SM_OK);
+            copy = flat;
+            dirty.push(PCM(22, 3));
+            if (drain) {
+                CHECK(!dirty.step(nullptr, 1));
+                rejected(p.get());
+            }
+            CHECK(sm_reset(p.get()) == SM_OK);
+            Stream again(p, 333, alternating);
+            CHECK(again.delay == dirty.delay && again.tail == dirty.tail);
+            again.push(signal);
+            again.finish();
+            same(clean.output, again.output);
+        }
+    }
+}
+
+// Return delay-compensated audio, retaining any effect tail.
+PCM audio(U rate, const sm_settings &s, const PCM &input) {
+    auto p = open(rate, s);
+    Stream run(p);
+    run.push(input);
+    run.finish();
+    bounded(run.output);
+    for (size_t i = 0; i < 2ull*run.delay; ++i) CHECK(run.output[i] == 0);
+    run.output.erase(run.output.begin(), run.output.begin()+2ull*run.delay);
+    return run.output;
+}
+
+void loudness(U rate) {
+    auto measure = [rate](const PCM &x) {
+        float result = 0;
+        CHECK(sm_measure_lufs(rate, x.data(), U(x.size()/2), &result) == SM_OK);
+        return result;
+    };
+    CHECK(measure(PCM(2*rate)) == -inf);
+    CHECK(measure(tone(rate, rate/4, 1000)) == -inf);
+
+    // A 1 kHz sine at 0.05 peak measures about -29 LUFS on one channel.
+    auto input = tone(rate, rate, 1000);
+    near(measure(input), -29.03, 0.15);
+    for (U i = 0; i < rate; ++i) input[2*i+1] = input[2*i];
+    for (float expected : {-26.02f, -13.98f}) {
+        float measured = measure(input);
+        near(measured, expected, 0.15);
+        auto p = open(rate);
+        CHECK(sm_set_track_loudness(p.get(), measured, -20) == SM_OK);
+        Stream run(p, 333, alternating);
+        run.push(input);
+        run.finish();
+        // Measure the settled second half, excluding the limiter delay.
+        auto start = run.output.begin()+2*run.delay+rate;
+        near(measure(PCM(start, start+rate)), -20, 0.05);
+        for (float &x : input) x *= 4;
+    }
+
+    U n = (rate+99)/100;
+    PCM dc(2*n, 0.125f);
+    auto p = open(rate);
+    Stream run(p, 64, alternating);
+    run.push(dc);
+    CHECK(sm_set_track_loudness(p.get(), -50, -18) == SM_OK);
+    run.push(dc);
+    CHECK(sm_set_track_loudness(p.get(), -inf, -18) == SM_OK);
+    run.push(dc);
+    run.finish();
+    double peak = 0.125*std::pow(10.0, 12.0/20);
+    for (U i = 1; i <= n; ++i) {
+        size_t pos = 2*(run.delay+n+i-1);
+        near(run.output.at(pos), 0.125+(peak-0.125)*i/n);
+        near(run.output.at(pos+2*n), peak+(0.125-peak)*i/n);
+    }
+
+    CHECK(sm_reset(p.get()) == SM_OK);
+    CHECK(sm_set_track_loudness(p.get(), -50, -18) == SM_OK);
+    Stream(p).push(PCM(n/2, 0.125f));
+    CHECK(sm_reset(p.get()) == SM_OK);
+    Stream reset(p);
+    reset.push(dc);
+    reset.finish();
+    for (U i = 0; i < 2*n; ++i) near(reset.output.at(2*reset.delay+i), peak);
+}
+
+void gain(U rate) {
+    U n = (rate+99)/100, cut = n/3;
+    auto initial = flat;
+    initial.master_gain = 0;
+    auto p = open(rate, initial);
+    Stream run(p, 64, alternating);
+    run.push(PCM(2*n, 0.125f));
+    auto loud = flat;
+    loud.master_gain = 2;
+    CHECK(sm_set_settings(p.get(), &loud) == SM_OK);
+    run.push(PCM(2*cut, 0.125f));
+    CHECK(sm_set_settings(p.get(), &loud) == SM_OK);
+    run.push(PCM(2*n, 0.125f));
+    CHECK(sm_set_settings(p.get(), &initial) == SM_OK);
+    run.push(PCM(2*cut, 0.125f));
+    CHECK(sm_set_settings(p.get(), &flat) == SM_OK);
+    run.push(PCM(2*n, 0.125f));
+    run.finish();
+    size_t frame = run.delay;
+    auto ramp = [&](U count, double from, double to) {
+        for (U i = 1; i <= count; ++i, ++frame) {
+            double value = 0.125*(from+(to-from)*i/n);
+            for (U ch : {0u, 1u}) near(run.output.at(2*frame+ch), value);
+        }
+    };
+    ramp(n, 0, 0);
+    ramp(n, 0, 2);
+    ramp(cut, 2, 2);
+    ramp(cut, 2, 0);
+    ramp(n, 2-2.0*cut/n, 1);
+}
+
+double energy(const PCM &x, size_t begin, size_t end) {
+    double sum = 0;
+    for (size_t i = begin; i < end; i += 2) sum += double(x.at(i))*x.at(i);
+    return sum;
+}
+
+// A sustained one-sided signal exposes an abrupt effect switch without
+// specifying the interpolation curve or the implementation's filter state.
+void transitions(U rate) {
+    U n = (rate+99)/100;
+    PCM dc(2*n);
+    for (U i = 0; i < n; ++i) dc[2*i] = 0.125f;
+    for (U effect : {0u, 1u, 2u}) {
+        auto p = open(rate);
+        Stream run(p, 333, alternating);
+        run.push(dc);
+        auto s = flat;
+        if (effect == 0) s.width = 0;
+        if (effect == 1) s.crossfeed = 1;
+        if (effect == 2) s.reverb_mix = 1;
+        CHECK(sm_set_settings(p.get(), &s) == SM_OK);
+        run.push(dc);
+        run.push(dc);
+        run.finish();
+        size_t start = 2*(run.delay+n);
+        near(run.output[start], 0.125, 0.01);
+        near(run.output[start+1], 0, 0.01);
+        CHECK(std::abs(run.output[start+2*n]-0.125f) > 0.01f);
+        if (effect == 0) {
+            near(run.output[start+2*n-2], 0.0625);
+            near(run.output[start+2*n-1], 0.0625);
+        }
+    }
+
+    // A fade over a ringing tail must advance during drain just as with
+    // explicit silence. Compare only the common prefix, not the tail policy.
+    auto p = open(rate, effects()), q = open(rate, effects());
+    Stream end(p, 333, alternating), zeros(q, 64, planar);
+    auto input = tone(rate, rate/4);
+    auto muted = effects();
+    muted.master_gain = 0;
+    for (auto *run : {&end, &zeros}) {
+        run->push(input);
+        CHECK(sm_set_settings(run->m, &muted) == SM_OK);
+        run->push(PCM(2, 0.125f));
+    }
+    end.finish();
+    zeros.push(PCM(2*(zeros.delay+2*n)));
+    size_t common = std::min(end.output.size(), zeros.output.size());
+    CHECK(common >= input.size()+2*(end.delay+1));
+    end.output.resize(common);
+    zeros.output.resize(common);
+    same(end.output, zeros.output);
+    for (size_t i = input.size()+2*(end.delay+n); i < common; ++i) near(end.output[i], 0);
+}
+
+// Reverse a 1 kHz boost near a waveform peak, before reaching +12 dB.
+void reverseEq(U rate) {
+    U n = (rate+99)/100, cut = n*29/40;
+    auto s = flat;
+    s.eq_db[5] = -12;
+    auto p = open(rate, s);
+    Stream run(p, 64, alternating);
+    auto input = tone(rate, 3*n+cut, 1000);
+    auto a = input.begin()+2*n, b = a+2*cut;
+    run.push(PCM(input.begin(), a));
+    s.eq_db[5] = 12;
+    CHECK(sm_set_settings(p.get(), &s) == SM_OK);
+    run.push(PCM(a, b));
+    s.eq_db[5] = -12;
+    CHECK(sm_set_settings(p.get(), &s) == SM_OK);
+    run.push(PCM(b, input.end()));
+    run.finish();
+    size_t at = 2*(run.delay+n+cut);
+    auto level = [&](size_t start) {
+        size_t count = 2*(n/10); // one cycle
+        return 10*std::log10(energy(run.output, start, start+count)/
+            energy(input, start-2*run.delay, start-2*run.delay+count));
+    };
+    near(run.output[at], run.output[at-2], 0.003);
+    near(level(at), 5, 2);
+    near(level(at+2*(n/2)), -4, 2);
+    near(level(at+2*(3*n/2)), -12, 0.5);
+}
+
+void tails() {
+    float worst = 0;
+    for (U rate : rates) {
+        const PCM impulse = {0.5f, 0};
+        same(audio(rate, flat, impulse), impulse);
+        auto wet = flat;
+        wet.reverb_mix = 1;
+        auto p = open(rate, wet), q = open(rate, wet);
+        Stream end(p, 333, alternating), zeros(q);
+        end.push(impulse);
+        end.finish();
+        zeros.push(impulse);
+        zeros.push(PCM(2*(zeros.delay+4*rate)));
+        bounded(zeros.output);
+        CHECK(end.output.size() <= zeros.output.size());
+        CHECK(std::equal(end.output.begin(), end.output.end(), zeros.output.begin()));
+        float omitted = 0;
+        for (size_t i = end.output.size(); i < zeros.output.size(); ++i)
+            omitted = std::max(omitted, std::abs(zeros.output[i]));
+        std::printf("%u Hz drained=%zu omitted peak=%g\n", rate, end.output.size()/2-1, omitted);
+        worst = std::max(worst, omitted);
+    }
+    CHECK(worst <= 1e-5f);
+}
+
+void sound() {
+    tails();
+    for (U rate : rates) {
+        loudness(rate);
+        gain(rate);
+        reverseEq(rate);
+        transitions(rate);
+        PCM impulse = {0.2f, -0.1f, 0, 0, -0.25f, 0.3f};
+        for (float width : {0.f, 1.f, 2.f}) {
+            auto s = flat;
+            s.width = width;
+            auto y = audio(rate, s, impulse);
+            for (size_t i = 0; i < impulse.size(); i += 2) {
+                float mid = (impulse[i]+impulse[i+1])/2, side = (impulse[i]-impulse[i+1])/2;
+                near(y[i], mid+side*width);
+                near(y[i+1], mid-side*width);
+            }
+        }
+        auto wet = flat;
+        wet.reverb_mix = 1;
+        auto tail = audio(rate, wet, {0.5f, 0});
+        CHECK(energy(tail, 2, tail.size()) + energy(tail, 3, tail.size()) > 1e-9);
+        auto phones = flat;
+        phones.crossfeed = 1;
+        auto left = tone(rate, rate/10, 150);
+        auto mixed = audio(rate, phones, left);
+        CHECK(energy(mixed, 1, left.size()) > 1e-5);
+        for (float &x : left) x *= 64;
+        phones.master_gain = 1.f/64;
+        auto attenuated = audio(rate, phones, left);
+        for (size_t i = 0; i < left.size(); ++i) near(attenuated[i], mixed[i]);
+
+        for (U band = 0; band < 10; ++band) {
+            auto input = tone(rate, rate/2, 31.25*(1u << band));
+            for (float db : {-6.f, 6.f}) {
+                auto eq = flat;
+                eq.eq_db[band] = db;
+                auto filtered = audio(rate, eq, input);
+                size_t start = input.size()/2;
+                double ratio = energy(filtered, start, input.size())/energy(input, start, input.size());
+                near(float(10*std::log10(ratio)), db, 0.5);
+            }
+        }
+        auto quiet = flat;
+        quiet.master_gain = 1.f/32;
+        auto huge = std::numeric_limits<float>::max();
+        PCM bad = {nanSample, inf, -inf, huge, -huge, 17, -17, 0.5f};
+        PCM safe = {0, 0, 0, 16, -16, 16, -16, 0.5f};
+        auto clean = audio(rate, quiet, bad);
+        for (size_t i = 0; i < safe.size(); ++i) near(clean[i], safe[i]/32);
+        auto stress = effects();
+        stress.master_gain = stress.width = 2;
+        for (auto &db : stress.eq_db) db = 12;
+        bad.resize(2*rate, 0.02f);
+        safe.resize(2*rate, 0.02f);
+        auto protectedAudio = audio(rate, stress, bad);
+        same(protectedAudio, audio(rate, stress, safe));
+        CHECK(energy(protectedAudio, rate, 2*rate) > 1e-6);
+    }
+}
+} // namespace
+
+int main(int argc, char **argv) {
+    CHECK(argc == 2);
+    if (!std::strcmp(argv[1], "errors")) errors();
+    else if (!std::strcmp(argv[1], "bypass")) bypass();
+    else if (!std::strcmp(argv[1], "streaming")) streaming();
+    else if (!std::strcmp(argv[1], "sound")) sound();
+    else return 2;
+}
