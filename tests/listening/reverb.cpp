@@ -1,4 +1,5 @@
-// Listening-test renderer: render ROOM_MS RT20 MIX < in.raw > out.raw
+// Listening-test renderer: render ROOM_MS RT20 MIX WET_DB < in.raw > out.raw
+// Output is x*(1 - MIX) + echoes*MIX*10^(WET_DB/20): WET_DB trims the reverb only.
 // Raw PCM is 48 kHz interleaved stereo f32. Output has as many frames as input.
 #include "shared_mixer.h"
 
@@ -26,10 +27,10 @@ int fail(const char *message) {
 } // namespace
 
 int main(int argc, char **argv) {
-    double roomMs, rt20, amount;
-    if (argc != 4 || !parse(argv[1], 10, 200, roomMs) || !parse(argv[2], 0.01, 30, rt20)
-        || !parse(argv[3], 0, 1, amount))
-        return fail("usage: render ROOM_MS(10..200) RT20(0.01..30) MIX(0..1)");
+    double roomMs, rt20, amount, wetDb;
+    if (argc != 5 || !parse(argv[1], 10, 200, roomMs) || !parse(argv[2], 0.01, 30, rt20)
+        || !parse(argv[3], 0, 1, amount) || !parse(argv[4], -12, 12, wetDb))
+        return fail("usage: render ROOM_MS(10..200) RT20(0.01..30) MIX(0..1) WET_DB(-12..12)");
 
     std::vector<char> bytes;
     char chunk[65536];
@@ -59,13 +60,14 @@ int main(int argc, char **argv) {
     if (!room.configure(48000, 1)) return fail("cannot configure reverb");
     room.reset();
     const double mix = static_cast<float>(amount); // same precision as sm_settings
+    const double wetGain = std::pow(10, wetDb/20);
     for (size_t i = 0; i < total; ++i) {
         const double x[] = {lr[2*i], lr[2*i + 1]};
         double echoes[] = {x[0], x[1]};
         double *channels[] = {&echoes[0], &echoes[1]};
         room.process(channels, 1); // one frame per call, like the core
         for (int c = 0; c < 2; ++c)
-            lr[2*i + c] = static_cast<float>(x[c]*(1 - mix) + echoes[c]*mix);
+            lr[2*i + c] = static_cast<float>(x[c]*(1 - mix) + echoes[c]*mix*wetGain);
     }
 
     for (size_t start = 0; start < total; start += 4096) {

@@ -59,26 +59,27 @@ measure() {
     ffmpeg -nostdin -hide_banner "$@" -af loudnorm=print_format=json -f null - 2>&1 |
         awk -F'"' '/"input_i"/ {i=$4} /"input_tp"/ {tp=$4} END {if (i !~ /^-?[0-9.]+$/ || tp !~ /^-?[0-9.]+$/) exit 1; print i,tp}'
 }
-echo 'clip code name roomMs rt20 mix input_LUFS input_dBTP gain_dB output_LUFS output_dBTP' > key.txt
+echo 'clip code name roomMs rt20 mix wet_dB input_LUFS input_dBTP gain_dB output_LUFS output_dBTP' > key.txt
 for id in "${ids[@]}"; do
     { echo 'reference reference'
-      shuf -e small medium current large | awk '{print substr("ABCD", NR, 1), $0}'; } > "$id.order"
+      shuf -e small medium midhall hall | awk '{print substr("ABCD", NR, 1), $0}'; } > "$id.order"
     while read -r code name; do
-        mix=0.3
+        mix=0.2
+        # wet is in dB: larger rooms are louder when fully wet, so trim to match hall.
         case $name in
-            reference) room=80 rt20=1.0 mix=0 ;;
-            small) room=30 rt20=0.17 ;;
-            medium) room=60 rt20=0.4 ;;
-            current) room=80 rt20=1.0 ;;
-            large) room=120 rt20=1.2 ;;
+            reference) room=80 rt20=1.0 wet=0 mix=0 ;;
+            small) room=30 rt20=0.17 wet=3.9 ;;
+            medium) room=60 rt20=0.40 wet=1.9 ;;
+            midhall) room=70 rt20=0.66 wet=1.0 ;;
+            hall) room=80 rt20=1.0 wet=0 ;;
         esac
-        ./render "$room" "$rt20" "$mix" < "$id.raw" > "$id-$name.raw"
+        ./render "$room" "$rt20" "$mix" "$wet" < "$id.raw" > "$id-$name.raw"
         read -r i tp < <(measure "${raw[@]}" -i "$id-$name.raw") || die "cannot measure (silent?): clip $id"
         gain=$(awk -v i="$i" 'BEGIN {print -26-i}')
         file=../blind/$id-$code.wav
         ffmpeg -nostdin -v error "${raw[@]}" -i "$id-$name.raw" -af "volume=${gain}dB" -map_metadata -1 -c:a pcm_s24le "$file"
         read -r out peak < <(measure -i "$file") || die "cannot measure: $file"
-        echo "$id $code $name $room $rt20 $mix $i $tp $gain $out $peak" >> key.txt
+        echo "$id $code $name $room $rt20 $mix $wet $i $tp $gain $out $peak" >> key.txt
         awk -v i="$out" -v tp="$peak" 'BEGIN {exit !(i>=-26.1 && i<=-25.9 && tp<=-1)}' ||
             die "clip $id $code is out of range: $out LUFS, $peak dBTP"
     done < "$id.order"
