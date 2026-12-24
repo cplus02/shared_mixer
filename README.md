@@ -6,6 +6,8 @@
 >
 > v1.2.0 新增版本查詢、排尾音期間改設定、分段響度與真峰值量測（見 [API](docs/API.md)）；都是選用，既有呼叫與輸出不變。兩個播放器尚未使用這些新函式。
 >
+> v1.3.0（開發完成，尚未發行）新增四種[殘響音場](docs/API.md#殘響音場)與自訂空間，預設輸出不變，播放器尚未使用。
+>
 > | 播放器 | 取用方式 | 曲目音量平衡 |
 > |---|---|---|
 > | `midi_player` | 專案內的 SwiftPM 副本 `Packages/SharedMixer`，更新須重新匯出 | 副本較舊，尚無此 API |
@@ -66,5 +68,5 @@ sh swiftpm/check.sh "$b/libshared_mixer.a"
 
 | 項目 | 建議 | 狀態 |
 |---|---|---|
-| 殘響最終定案 | Signalsmith | 首選，待更多曲目試聽 |
+| 殘響最終定案 | Signalsmith | 2026-12-24 已定案：Signalsmith，四種音場加自訂 |
 | 耳機串音聽感 | libbs2b | 已採用，待盲聽確認（做法見 [EVIDENCE](docs/EVIDENCE.md)） |
