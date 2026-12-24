@@ -15,7 +15,7 @@ foreach(line IN LISTS _sm_files)
     endif()
     configure_file("${src}" "${_sm_stage}/${path}" COPYONLY)
 endforeach()
-foreach(dep IN ITEMS basics basics-cache libbs2b)
+foreach(dep IN ITEMS basics basics-cache stfx-fade libbs2b)
     set(diff "${_sm_root}/patches/${dep}.patch")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${diff}")
     execute_process(COMMAND "${SM_PATCH_EXECUTABLE}" -f -F 0 -p1 -i "${diff}"

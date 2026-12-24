@@ -1,0 +1,10 @@
+--- a/basics/include/stfx/stfx-library.h
++++ b/basics/include/stfx/stfx-library.h
+@@ -603,6 +603,7 @@
+ 		
+ 		/// Clears effect buffers and resets parameters
+ 		void reset() {
++			fadeRatio = 0;
+ 			for (auto param : params.rangeParams) {
+ 				param->_libStartFade();
+ 				param->_libEndBlock();
