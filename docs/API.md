@@ -43,6 +43,59 @@ sm_status open_player(sm_mixer **out) {
 
 `full_bypass=1` 成功處理時逐位元原樣通過，含 NaN、超幅與負零，不淨化、不套任何效果、音量或保護，延遲與尾音皆零。設定仍可更新但不作用。不可作為故障退路。
 
+### 殘響音場
+
+音場只決定空間的大小與長度。比例仍是 `sm_settings.reverb_mix`，**預設仍為 0**；只選音場不調比例就聽不到。建立時的空間是大廳（`SM_REVERB_SPACE_DEFAULT`）。
+
+| 常數 | 介面名稱 | `room_ms` | `decay_s` | 建議比例 |
+|---|---|---|---|---|
+| `SM_REVERB_SMALL_ROOM` | 小房間 | 30 | 0.51 | 0.37 |
+| `SM_REVERB_CHAMBER_HALL` | 室內廳 | 60 | 1.2 | 0.38 |
+| `SM_REVERB_MEDIUM_HALL` | 中型廳 | 70 | 1.98 | 0.41 |
+| `SM_REVERB_LARGE_HALL` | 大廳 | 80 | 3.0 | 0.44 |
+
+自訂時可調三項：
+
+| 項目 | 欄位 | 範圍（含端點） |
+|---|---|---|
+| 大小 | `sm_reverb_space.room_ms` | 10–200 ms |
+| 長度 | `sm_reverb_space.decay_s` | 0.3–4 秒 |
+| 比例 | `sm_settings.reverb_mix` | 0–1 |
+
+`decay_s` 是衰減 60 dB 的標稱值。寬頻實測約短一成（大廳 3.0 實測 2.72 秒）。
+
+```c
+/* 預設音場：取值、套用空間，再寫入建議比例。 */
+sm_status use_preset(sm_mixer *m, sm_settings *settings, uint32_t preset) {
+    sm_reverb_space space;
+    float mix;
+    sm_status status = sm_reverb_preset(preset, &space, &mix);
+    if (status == SM_OK) status = sm_set_reverb_space(m, &space);
+    if (status != SM_OK) return status;
+    settings->reverb_mix = mix;
+    return sm_update_settings(m, settings);
+}
+
+/* 自訂音場：大小 45 ms、長度 1.5 秒、比例 0.3。 */
+sm_status use_custom(sm_mixer *m, sm_settings *settings) {
+    sm_reverb_space space = SM_REVERB_SPACE_DEFAULT;
+    space.room_ms = 45.0f;
+    space.decay_s = 1.5f;
+    sm_status status = sm_set_reverb_space(m, &space);
+    if (status != SM_OK) return status;
+    settings->reverb_mix = 0.3f;
+    return sm_update_settings(m, settings);
+}
+```
+
+- `sm_reverb_preset` 是純查表，任何執行緒皆可呼叫。未知編號或任一輸出指標為 NULL 回 `SM_ERR_ARGUMENT`，不寫輸出。
+- `sm_set_reverb_space` 是即時呼叫，和其他呼叫一樣依序送入。mixer 或 `target` 為 NULL 回 `SM_ERR_ARGUMENT`；版本不符回 `SM_ERR_VERSION`；超界或非有限回 `SM_ERR_ARGUMENT`；故障回 `SM_ERR_FAULT`。拒絕時不改任何狀態。
+- **過渡**：用上游內建的 20 ms 淡入淡出。過渡中再改，會先完成目前這段，再轉到最新值。
+- **重設**：`sm_reset` 立即採用最後接受的空間，不會改回大廳。要從第一幀就用新空間，設定後呼叫 `sm_reset`。
+- **排空中可改**。排空上限仍是 D+T；排空完成後再改，不會重新排空。
+- `full_bypass=1` 接受呼叫但不作用。
+- **持久化**：存選項編號（預設常數或「自訂」）。自訂時另存大小、長度、比例各欄位。不存結構記憶體。
+
 ## 曲目間音量平衡（選用）
 
 1. 在非即時執行緒呼叫 `sm_measure_lufs(rate, lr, frames, &measured)`，傳入整曲混音前的立體聲交錯 PCM（至少一幀，取樣率同上）。輸入先依受保護路徑淨化，再由 libebur128 量測整體響度。靜音、低於閘值或不足 400 ms 回 `SM_OK` 和負無限大。分析會配置記憶體並上鎖，不可在音訊回呼執行。可快取結果，不要平均分段 LUFS。
@@ -83,9 +136,9 @@ sm_meter_destroy(meter);
 - `sm_delay_frames` 回傳實際固定總延遲 D；`sm_max_tail_frames` 回傳不含 D 的固定效果尾音上限 T（最多取樣率 × 4 幀，即 4 秒）。兩者於實例存續期間不變，查詢須傳有效實例。宿主用 D 對齊時鐘及補償處理後匯出的開頭，不能寫死 240 幀。
 - 音源結束只送最後有效幀，不送宿主補零。第一個 `drain` 開始以零輸入推進，可直接填最後區塊剩餘空間；沒空間就等下一塊。每次寫滿容量或排完為止，`written` 是有效前綴幀數，其餘清零。`done=1` 表示本次有效前綴之後無後續，須先消費前綴；否則 `done=0` 且 `written=capacity`。
 - 非空輸入累計排出 D 至 D+T 幀，包含延遲中的最後樣本；空串流或旁路立即完成。完成後再排回傳零幀、完成並清零緩衝區。排空開始後，直到重設前拒絕 `process`、`sm_set_settings` 與 `sm_set_track_loudness`；設定只能用 `sm_update_settings` 更新。宿主決定音源結束、整體時間上限與匯出策略；庫不依輸出目的自動切換設定。
-- `sm_reset` 可中斷排空，清除全部歷史（含殘響 `delay4`、串音、限幅延遲、平滑與排空進度），立即採用最後接受的目標，後續結果與同設定新實例逐位元相同。
+- `sm_reset` 可中斷排空，清除全部歷史（含殘響 `delay4`、串音、限幅延遲、平滑與排空進度），立即採用最後接受的目標與殘響音場，後續結果與同設定新實例逐位元相同。
 
-目前受保護路徑的 D 在 44.1／48／96 kHz 分別為 221／240／480 幀，T 為 4 秒。排空不只看限幅器延遲：可能有殘響時，另保留 150 ms 安靜觀察窗，避免把反射間的空隙當結束；仍可能到達 D+T 硬上限。這是[當前實作](EVIDENCE.md)，不是宿主的音源曲終規則。請以查詢與 `done` 為準。
+目前受保護路徑的 D 在 44.1／48／96 kHz 分別為 221／240／480 幀，T 為 4 秒。排空不只看限幅器延遲：可能有殘響時，另保留安靜觀察窗，避免把反射間的空隙當結束；仍可能到達 D+T 硬上限。窗長是 150 ms 與 `room_ms` × 1.875 的較大者（大廳及更小的空間為 150 ms，200 ms 為 375 ms）。改音場時只加長不縮短，`sm_reset` 依最後接受的空間重算。這是[當前實作](EVIDENCE.md)，不是宿主的音源曲終規則。請以查詢與 `done` 為準。
 
 ## 錯誤與靜音
 

@@ -181,7 +181,7 @@ void errors() {
     CHECK(flat.version == 1 && flat.master_gain == 1 && flat.width == 1);
     CHECK(flat.crossfeed == 0 && flat.reverb_mix == 0);
     for (float db : flat.eq_db) CHECK(db == 0);
-    CHECK(SM_LIBRARY_VERSION == 0x010200u && sm_library_version() == SM_LIBRARY_VERSION);
+    CHECK(SM_LIBRARY_VERSION == 0x010300u && sm_library_version() == SM_LIBRARY_VERSION);
     CHECK(SM_API_VERSION == 1 && SM_SETTINGS_VERSION == 1);
     sm_destroy(nullptr);
     meterErrors();

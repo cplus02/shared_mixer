@@ -28,6 +28,13 @@ sm_status validate(const sm_settings *s) {
         ? SM_OK : SM_ERR_ARGUMENT;
 }
 
+sm_status validate(const sm_reverb_space *s) {
+    if (!s) return SM_ERR_ARGUMENT;
+    if (s->version != SM_REVERB_VERSION) return SM_ERR_VERSION;
+    return s->room_ms >= 10 && s->room_ms <= 200 && s->decay_s >= 0.3f && s->decay_s <= 4
+        ? SM_OK : SM_ERR_ARGUMENT;
+}
+
 struct Ramp {
     double value = 0, target = 0, step = 0;
     uint32_t left = 0;
@@ -92,7 +99,7 @@ double peak(const Stereo &x) { return std::max(std::abs(x[0]), std::abs(x[1])); 
 struct sm_mixer {
     uint32_t rate, maximum, delay, tail;
     bool bypass, started, draining, fault;
-    uint32_t drained, pending, roomHold;
+    uint32_t drained, pending, roomHold, quiet;
     Band bands[10];
     Ramp wet, width, feed, gain;
     Ramp track{1, 1};
@@ -108,10 +115,11 @@ struct sm_mixer {
         bs2b_set_level(phones.get(), BS2B_DEFAULT_CLEVEL);
         if (bs2b_get_srate(phones.get()) != rate || bs2b_get_level(phones.get()) != BS2B_DEFAULT_CLEVEL)
             return false;
-        // Backend parameters never change after configuration: avoid STFX's
-        // independent 20 ms fades. Host automation lives entirely in Ramp.
+        // After configuration only the reverb space changes, using STFX's own
+        // 20 ms fade. All other host automation lives in Ramp.
         room.dry = 0;
         room.wet = 1;
+        space(SM_REVERB_SPACE_DEFAULT);
         limiter.attackMs = 5;
         limiter.outputLimit = 1;
         limiter.linkChannels = 1;
@@ -121,6 +129,16 @@ struct sm_mixer {
         tail = raw ? 0 : rate*4;
         for (int i = 0; i < 10; ++i) bands[i].frequency = 31.25*(1 << i)/rate;
         return raw || delay == (rate + 199)/200;
+    }
+
+    void space(const sm_reverb_space &s) {
+        room.roomMs = s.room_ms;
+        room.rt20 = s.decay_s/3.0;
+    }
+
+    // Reflection gaps grow with the room. Rooms up to 80 ms keep 150 ms.
+    uint32_t quietWindow() const {
+        return std::max(rate*15/100, static_cast<uint32_t>(rate*double(room.roomMs)*1.875/1000));
     }
 
     void settings(const sm_settings &s, uint32_t length) {
@@ -137,6 +155,7 @@ struct sm_mixer {
     void reset() {
         started = draining = fault = false;
         drained = pending = roomHold = 0;
+        quiet = quietWindow();
         for (auto &b : bands) {
             b.db.set(b.db.target, 0);
             b.active.set(b.active.target, 0);
@@ -168,7 +187,7 @@ struct sm_mixer {
         const double mix = wet.tick();
         if (roomHold) --roomHold;
         // Bridge sparse early reflections, including when wet is enabled late.
-        if (peak(x) > 1e-6) roomHold = rate*15/100;
+        if (peak(x) > 1e-6) roomHold = quiet;
         for (int c = 0; c < 2; ++c) x[c] = x[c]*(1 - mix) + echoes[c]*mix;
 
         using Matrix = signalsmith::mix::Hadamard<double, 2>;
@@ -193,9 +212,9 @@ struct sm_mixer {
             if (pending) --pending;
             if (peak(x) > 1e-5) pending = delay; // -100 dBFS
             // Late peaks can be separated by more than the limiter delay.
-            // Require 150 ms of quiet with 6 dB margin only for audible reverb.
+            // Require a quiet window with 6 dB margin only for audible reverb.
             if ((!mix && !wet.target) || (!gain.value && !gain.target)) roomHold = 0;
-            else if (peak(x) > 5e-6) roomHold = rate*15/100;
+            else if (peak(x) > 5e-6) roomHold = quiet;
         }
         double *out[] = {&x[0], &x[1]};
         limiter.process(out, 1);
@@ -394,6 +413,25 @@ sm_status sm_set_settings(sm_mixer *m, const sm_settings *s) {
 
 sm_status sm_update_settings(sm_mixer *m, const sm_settings *s) {
     return retarget(m, s, true);
+}
+
+sm_status sm_reverb_preset(uint32_t preset, sm_reverb_space *space, float *suggested_mix) {
+    static constexpr struct { float room_ms, decay_s, mix; } presets[] = {
+        {30, 0.51f, 0.37f}, {60, 1.2f, 0.38f}, {70, 1.98f, 0.41f}, {80, 3, 0.44f}};
+    if (preset > SM_REVERB_LARGE_HALL || !space || !suggested_mix) return SM_ERR_ARGUMENT;
+    *space = {SM_REVERB_VERSION, presets[preset].room_ms, presets[preset].decay_s};
+    *suggested_mix = presets[preset].mix;
+    return SM_OK;
+}
+
+sm_status sm_set_reverb_space(sm_mixer *m, const sm_reverb_space *s) {
+    if (!m) return SM_ERR_ARGUMENT;
+    if (auto status = validate(s)) return status;
+    if (m->fault) return SM_ERR_FAULT;
+    m->space(*s);
+    // Echoes of the previous space may still be sounding: never shrink here.
+    m->quiet = std::max(m->quiet, m->quietWindow());
+    return SM_OK;
 }
 
 sm_status sm_reset(sm_mixer *m) {
