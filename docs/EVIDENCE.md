@@ -18,6 +18,13 @@
 
 核對相鄰 `midi_player/docs/RAW_BASELINE.md`、`Tests/MidiSequencerTests/RawBaselineTests.swift` 與既有測試輸出，非本次 CTest。GS 原音與 cathedral 倍率 1 同為 221,184 幀、雜湊相同；舊 `songReverbScale` 改為 0 會回寫作品殘響，Raw 變成 137,728 幀，連共同區間樣本也改變。這是舊鏈反例，不是新基準。接入時須隔離回寫並驗證以 Raw 判斷音源曲終；此為接入前紀錄；RMP 之後已切換播放與匯出，本庫未重驗。
 
+### 殘響係數快取（2026-12-24）
+
+- 原因：核心每次只送一幀給殘響，讓輸出不受分塊影響，但上游每次呼叫都重算係數。
+- 實測：Apple M1 Max、Release、`sm_longplay 60`，修補前後交錯各 3 次，即時倍率中位數 49.34× → 66.36×（各次 51.78／49.34／48.06 對 76.28／60.64／66.36）。量測時系統負載高，load average 約 12–20，只可看趨勢。
+- 互通與 SwiftPM 雜湊不變。
+- 負結果：另試過不採用的手段，同機 256 幀分塊、各 7 次中位數，相對原版耗時：`-mcpu=native` −1%、PGO −1%、LTO −4%，輸出相同但效益小；fast-math −3% 且會改變輸出，禁用。
+
 ---
 
 以下第 1–6 節為 2026-12-22 歷史試作，Apple M1 Max、macOS，預設 48 kHz 雙聲道。負載偏高，數字只適合看比例；拋棄式試作未入庫，含 sanitizer 結果均非本次 Release 驗證。

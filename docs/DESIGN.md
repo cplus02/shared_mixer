@@ -31,7 +31,7 @@ flowchart LR
 | 處理 | 採用 | 我們做的事 |
 |---|---|---|
 | 等化 | Signalsmith DSP `BiquadStatic`（內建通用的 RBJ cookbook 公式） | 只設定頻率與增益 |
-| 殘響 | Signalsmith Basics `Reverb` | 補一行清空漏洞 |
+| 殘響 | Signalsmith Basics `Reverb` | 補一行清空漏洞；參數未變時重用係數與增益（不改輸出） |
 | 寬度 | Signalsmith DSP `Hadamard`（左右與中側互轉） | 中間乘一個比例，不算演算法 |
 | 耳機串音 | libbs2b 3.1.0 | 拿掉 ±1.0 硬截斷 |
 | 限幅 | Signalsmith Basics `Limiter` | 後面補一道硬上限 |
@@ -41,6 +41,7 @@ flowchart LR
 
 - 上游原始碼原封保存並鎖版本，每個修補獨立成一個小檔，附說明與回歸測試。不直接改上游檔案。
 - 修補只處理錯誤與安全，不改聲音設計，也不為了小幅加速而改。
+  - 例外：2026-12-24 使用者同意，效果明顯且輸出逐位元不變的效能修補可採用，須附逐位元回歸測試；目前只有 `basics-cache.patch`。
 - 升級上游時逐一檢查修補是否還需要。是否回報上游，由負責人決定。
 - 新功能先找成熟開源。找不到就提出來討論，不自行開發。
 

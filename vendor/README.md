@@ -9,7 +9,7 @@ Basics、DSP 與 libbs2b 的套件授權分別見 [MIT](basics/LICENSE.txt)、[M
 - dsp https://codeload.github.com/Signalsmith-Audio/dsp/tar.gz/ca390d28c41ea5108a528e2e81faa4088f2f8ac8 `2fbf7ab385d4cfe6d6b381185bcb6cbc055bdabbb9faf5241576b60fce12f0a8`
 - libbs2b https://downloads.sourceforge.net/project/bs2b/libbs2b/3.1.0/libbs2b-3.1.0.tar.gz `6aaafd81aae3898ee40148dd1349aab348db9bfae9767d0e66e0b07ddd4b2528`
 
-只取需要的原檔與授權，去除壓縮檔頂層目錄。`SHA256SUMS` 逐檔鎖定。`cmake/Dependencies.cmake` 在建置目錄以 `patch` 套用 `patches/basics.patch`（重設第四段延遲，避免舊聲）與 `patches/libbs2b.patch`（float/double 含大小端保留超過 ±1 的峰值，整數不變）。升級時重新核對來源及兩項回歸。
+只取需要的原檔與授權，去除壓縮檔頂層目錄。`SHA256SUMS` 逐檔鎖定。`cmake/Dependencies.cmake` 在建置目錄以 `patch` 套用 `patches/basics.patch`（重設第四段延遲，避免舊聲）與 `patches/libbs2b.patch`（float/double 含大小端保留超過 ±1 的峰值，整數不變）。另在 `basics.patch` 之後套用 `patches/basics-cache.patch`（參數未變時重用殘響係數與增益，不改輸出）；順序不可對調。升級時重新核對來源及各修補的回歸，包含快取的逐位元測試 `sm_reverb_cache_test`。
 
 ## 上游問題與本庫處置
 
