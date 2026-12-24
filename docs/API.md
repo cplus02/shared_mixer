@@ -54,6 +54,8 @@ sm_status open_player(sm_mixer **out) {
 長曲或需要可取消時改用 meter。邊解碼邊加入，不必把整首放進記憶體。
 
 ```c
+float lr[2 * 4096];
+uint32_t frames;
 sm_meter *meter = NULL;
 float lufs, true_peak_dbtp;
 sm_status status = sm_meter_create(48000, &meter);
@@ -66,7 +68,7 @@ sm_meter_destroy(meter);
 
 - 同一段輸入不論如何分段，`lufs` 與整首呼叫一次 `sm_measure_lufs` 逐位元相同；真峰值也不受分段影響。
 - 全部只在非即時端使用，不可在音訊回呼呼叫。要取消就直接 `sm_meter_destroy`；`sm_meter_destroy(NULL)` 無作用。
-- 同一個 meter 不可並行使用。不同 meter 與 mixer 可並行；量測之間每 1024 幀輪流上鎖。
+- 同一個 meter 不可並行使用。不同 meter 與 mixer 可並行；每 1024 幀上鎖一次，量測可交錯進行，但不保證輪流。
 - `sm_meter_create`：取樣率限制同上。`out` 必填，先寫 NULL。配置失敗回 `SM_ERR_MEMORY`。
 - `sm_meter_add`：`frames` 至少 1，不修改輸入，淨化規則同上。參數錯誤回 `SM_ERR_ARGUMENT`，meter 照常可用。其他失敗回實際錯誤，之後 `add`、`read` 一律回 `SM_ERR_FAULT`，只能銷毀重建。
 - `sm_meter_read`：兩個輸出指標都必填，失敗時不寫入。可重複讀，之後仍可繼續加入。`lufs` 規則同 `sm_measure_lufs`。
