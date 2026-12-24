@@ -4,16 +4,16 @@
 
 > **2026-12-24：[C API v1](docs/API.md) 已建成，兩個播放器的原始碼都已接入。** 整合驗收由各播放器專案負責，本庫未代為驗證。實測與限制見 [EVIDENCE](docs/EVIDENCE.md)。
 >
-> v1.2.0 新增版本查詢、排尾音期間改設定、分段響度與真峰值量測（見 [API](docs/API.md)）；都是選用，既有呼叫與輸出不變。兩個播放器尚未使用這些新函式。
+> v1.2.0 新增版本查詢、排尾音期間改設定、分段響度與真峰值量測（見 [API](docs/API.md)）；都是選用，既有呼叫與輸出不變。`midi_player` 2.2.3 已使用版本查詢與排尾音期間改設定；分段量測尚無播放器使用。
 >
-> v1.3.0（開發完成，尚未發行）新增四種[殘響音場](docs/API.md#殘響音場)與自訂空間，預設輸出不變，播放器尚未使用。
+> v1.3.0 新增四種[殘響音場](docs/API.md#殘響音場)與自訂空間，預設輸出不變，播放器尚未使用。
 >
 > | 播放器 | 取用方式 | 曲目音量平衡 |
 > |---|---|---|
-> | `midi_player` | 專案內的 SwiftPM 副本 `Packages/SharedMixer`，更新須重新匯出 | 副本較舊，尚無此 API |
-> | `tracker_music_player` | 開發建置直接編譯相鄰的本目錄；打包腳本只取鎖定的提交（目前 `v1.1.0`）。兩者都可用 `SHARED_MIXER_DIR` 改指定 | 已使用 |
+> | `midi_player` | 專案內的 SwiftPM 副本 `Packages/SharedMixer`，更新須重新匯出 | 副本（1.2.0）已有 API，尚未使用 |
+> | `tracker_music_player` | 預設直接編譯相鄰的本目錄，可用 `SHARED_MIXER_DIR` 改指定 | 已使用 |
 >
-> 本目錄的改動會直接進入 tracker 的下一次開發建置，但不會進入打包。要讓 tracker 發布新版混音庫，須先提交並標記版本，再更新 tracker `desktop/scripts/package-macos.sh` 內的提交編號。
+> 本目錄的改動會直接進入 tracker 的下一次建置。需要固定版本時，把 `SHARED_MIXER_DIR` 指向某個 Git 標籤的獨立副本。
 
 本專案只維護混音庫與公開 C API。播放器接入、驗收與舊鏈退役由各播放器專案負責，相關設計僅供參考。版本以 Git 標籤標示。
 
@@ -22,7 +22,7 @@
 ## 取得
 
 ```sh
-git clone --branch v1.2.0 https://github.com/cplus02/shared_mixer.git
+git clone --branch v1.3.0 https://github.com/cplus02/shared_mixer.git
 ```
 
 Swift 專案可改用[發行頁](https://github.com/cplus02/shared_mixer/releases)的 SwiftPM 原始碼包。
