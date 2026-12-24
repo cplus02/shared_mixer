@@ -17,6 +17,14 @@
 
 自有程式採 [MIT](LICENSE)。第三方程式依[各自授權](vendor/README.md)散布，請保留原聲明。
 
+## 取得
+
+```sh
+git clone --branch v1.2.0 https://github.com/cplus02/shared_mixer.git
+```
+
+Swift 專案可改用[發行頁](https://github.com/cplus02/shared_mixer/releases)的 SwiftPM 原始碼包。
+
 ## 離線建置與重跑
 
 從專案根目錄執行。以下用 macOS arm64、單一組態 CMake ≥ 3.18、Apple Clang、`patch`、`shasum`；後兩項驗證另需 Swift 6、`rustc`（edition 2021）及 libc++。
