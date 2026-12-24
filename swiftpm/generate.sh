@@ -17,7 +17,7 @@ trap 'exit 1' HUP INT TERM
 # Reuse the authoritative checksum list, patch application and staging layout.
 cmake -S . -B "$work" -DBUILD_TESTING=OFF
 (cd "$work/sm-deps" && shasum -a 256 -c -) <<'EOF'
-bb8cb42ff59d2a96a31567c0470b8d9d4c68b9b44c6ca5d078bed17cb02dfa86  basics/include/signalsmith-basics/reverb.h
+83d326c26aeadc984526ef1dd9a5a59e2ec3946321f4f42ef9617b3bdc29896d  basics/include/signalsmith-basics/reverb.h
 cc309aada8006ae8e51651beeac261df2befc70fdae2521dab3dc84b07fd4d23  libbs2b/src/bs2b.c
 EOF
 mkdir "$dest"
