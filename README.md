@@ -19,6 +19,8 @@
 
 從專案根目錄執行。以下用 macOS arm64、單一組態 CMake ≥ 3.18、Apple Clang、`patch`、`shasum`；後兩項驗證另需 Swift 6、`rustc`（edition 2021）及 libc++。
 
+一鍵檢查（macOS，工具同上）：`sh tests/check.sh`，依序跑 vendor 校驗、Release 全部測試、互通、SwiftPM、ASan／UBSan 與 TSan；以下是手動指令。
+
 ```sh
 b=$(mktemp -d /tmp/sm-doc.XXXXXX)
 (cd vendor && shasum -a 256 -c SHA256SUMS)

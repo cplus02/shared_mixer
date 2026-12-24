@@ -1,0 +1,6 @@
+find_package(Threads REQUIRED)
+add_executable(sm_threads threads.cpp)
+target_compile_features(sm_threads PRIVATE cxx_std_17)
+target_link_libraries(sm_threads PRIVATE shared_mixer Threads::Threads)
+add_test(NAME sm_threads COMMAND sm_threads)
+set_tests_properties(sm_threads PROPERTIES TIMEOUT 180)
