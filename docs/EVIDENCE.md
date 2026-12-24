@@ -32,6 +32,53 @@
 - 耗時：Apple M1 Max、Release、180 秒 48 kHz，各 3 次。`sm_measure_lufs` 改前 207.3／205.5／206.7 ms、改後 206.2／205.8／204.0 ms；meter 含真峰值 669.3／672.3／670.6 ms。量測時 load average 約 36。
 - 互通與 SwiftPM 雜湊不變。
 
+### 殘響空間與份量調研（2026-12-24）
+
+**第一輪盲聽**
+
+- 一位聽者、三首曲子：蕭邦即興幻想曲 MIDI、Second Reality S3M、Melancholy S3M。`MIX=0.3`，無補償。
+- 四種空間（`roomMs`／`rt20`：30／0.17、60／0.4、80／1.0、120／1.2）都能明顯分辨，品質可接受。
+- 限制：`MIX=0.3` 是自訂值，沒有依據；不代表其他比例。
+
+**本庫量測**
+
+[工具](../tests/listening/reverb_measure.cpp)，48 kHz。RT60 取 −5 至 −35 dB 外推。響度差是全濕輸出減乾聲輸入，粉紅噪音左右相同。
+
+| 空間 | `roomMs` | `rt20` | RT60（秒） | 響度差（LU） | 對大廳要補（dB） |
+|---|---|---|---|---|---|
+| 小房間 | 30 | 0.17 | 0.471 | −3.464 | +3.9 |
+| 中型房間 | 60 | 0.40 | 1.076 | −1.494 | +1.9 |
+| 中型廳 | 70 | 0.66 | 1.789 | −0.492 | +0.9 |
+| 大廳（現有預設） | 80 | 1.00 | 2.717 | +0.431 | 0 |
+
+- 粉紅噪音左右不相關時，中型廳為 +1.0；候選採 +1.0。
+- 白噪音下，小房間／中型房間／中型廳為 +3.8／+1.9／+0.9。
+- 工具校正：已知 RT60 誤差最大 0.25%。
+
+**其他產品的殘響長度（秒）**
+
+| 來源 | 性質 | 數值 |
+|---|---|---|
+| [Apple `AVAudioUnitReverb`](https://developer.apple.com/documentation/avfaudio/avaudiounitreverb) | macOS 實測 | smallRoom 0.27、mediumRoom 0.56、largeRoom 2.39、mediumHall 3.36、largeHall 3.04、cathedral 8.29 |
+| [VLC spatializer](https://github.com/videolan/vlc/blob/master/modules/audio_filter/spatializer/spatializer.cpp) | 預設參數實測 | 0.73 |
+| [Dragonfly Hall](https://github.com/michaelwillis/dragonfly-reverb/blob/master/plugins/dragonfly-hall-reverb/DistrhoPluginInfo.h) | 原始碼預設檔（設定值） | 房間 0.6–0.7、chamber 0.8–1.0、小廳 1.1–1.5、中廳 1.2–1.8、大廳 2.4–3.0、Great Hall 3.8 |
+| [Android 預設檔](https://android.googlesource.com/platform/frameworks/av/+/refs/heads/android14-release/media/libeffects/lvm/wrapper/Reverb/EffectReverb.cpp) | 原始碼設定值 | 小／中／大房間 1.1／1.3／1.5、中／大廳 1.8 |
+
+**份量**
+
+- VLC 預設（wet 0.4、dry 0.5）：殘響對原音約 −14.2 dB（白噪音實測）。
+- Dragonfly Hall 各預設檔皆為 dry 80%、late 20%（係數比 −12 dB，不含引擎增益）。
+- Android 預設檔 late reverb 位準（room 加 reverb，設定值）：小／中／大房間 +1／−6／−14 dB、中／大廳 −12／−18 dB。wrapper 送進引擎前另有固定偏移，不可當成實際比例。
+- 本庫大廳在 20% 時，以同一白噪音方法約 −14.4 dB。因此以 20% 作第二輪盲聽比例。
+
+**限制**
+
+- 百分比定義各家不同，不可直接比。
+- 噪音量測不等於音樂聽感。
+- Apple 與 VLC 的量測程式是暫存的，沒有入庫。
+- 商業播放器（foobar2000、Poweramp、JRiver）找不到可靠的預設數值。
+- 第二輪盲聽尚未執行。
+
 ---
 
 以下第 1–6 節為 2026-12-22 歷史試作，Apple M1 Max、macOS，預設 48 kHz 雙聲道。負載偏高，數字只適合看比例；拋棄式試作未入庫，含 sanitizer 結果均非本次 Release 驗證。
@@ -143,4 +190,4 @@
 - 完整鏈的試聽（等化、寬度、耳機串音只驗證數值，沒有聽過）
 - 自動切換參數時的聲音
 - macOS arm64 以外的平台
-- 殘響空間大小的盲聽尚未執行，腳本見 [tests/listening/README.md](../tests/listening/README.md)
+- 殘響第二輪盲聽（補償後、20%）尚未執行，腳本見 [tests/listening/README.md](../tests/listening/README.md)
