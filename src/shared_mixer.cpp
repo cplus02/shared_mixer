@@ -428,13 +428,13 @@ sm_status sm_set_reverb_space(sm_mixer *m, const sm_reverb_space *s) {
     if (!m) return SM_ERR_ARGUMENT;
     if (auto status = validate(s)) return status;
     if (m->fault) return SM_ERR_FAULT;
+    if (double(m->room.roomMs) == s->room_ms && double(m->room.rt20) == s->decay_s/3.0) return SM_OK;
     m->space(*s);
-    // Echoes of the previous space may still be sounding: never shrink here.
-    // A countdown already running must cover the longer gaps too.
-    if (const uint32_t window = m->quietWindow(); window > m->quiet) {
-        m->quiet = window;
-        if (m->roomHold) m->roomHold = window;
-    }
+    // Moved delay taps can bring older echoes back after the countdown ran out,
+    // so count again unless the drain is over. Never shrink the window: echoes
+    // of the previous space may still be sounding.
+    m->quiet = std::max(m->quiet, m->quietWindow());
+    if (!m->done()) m->roomHold = m->quiet;
     return SM_OK;
 }
 

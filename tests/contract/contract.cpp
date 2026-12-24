@@ -1171,6 +1171,98 @@ void grownTails(U rate) {
     CHECK(worst <= 1e-5f);
 }
 
+// A different space moves the read points of the delay lines, so older and
+// louder echoes can return after the quiet countdown has run out. The window is
+// counted again from the change. Explicit silence with the same change is the
+// reference. A drain that already finished stays finished.
+void changedTails(U rate) {
+    struct Move { float room, decay, toRoom, toDecay; };
+    const Move moves[] = {{10, 0.3f, 200, 4}, {30, 0.51f, 200, 4}, {10, 0.3f, 80, 3}};
+    // When the space changes: after the silence, just before draining; after the
+    // silence, early in the drain; or after that much of the drain itself.
+    enum Moment { processing, drainStart, drainLater };
+    const PCM impulse = {0.5f, 0};
+    float worst = 0;
+    for (const Move &move : moves)
+        for (double seconds : {0.1, 0.2, 0.3, 0.4, 0.525, 0.8})
+            for (Moment moment : {processing, drainStart, drainLater}) {
+                const auto from = space(move.room, move.decay);
+                const auto to = space(move.toRoom, move.toDecay);
+                auto p = openSpace(rate, wetOnly(), from), q = openSpace(rate, wetOnly(), from);
+                Stream end(p, 333, alternating), zeros(q);
+                const U silence = U(std::lround(seconds*rate));
+                end.push(impulse);
+                zeros.push(impulse);
+                if (moment != drainLater) {
+                    end.push(PCM(2*size_t(silence)));
+                    zeros.push(PCM(2*size_t(silence)));
+                }
+                const size_t start = end.output.size();
+                const U drain = moment == processing ? 0 :
+                                moment == drainStart ? end.delay/2 : silence;
+                bool finished = false;
+                for (U left = drain, n; left && !finished; left -= n) {
+                    n = std::min(end.block, left);
+                    finished = end.step(nullptr, n);
+                }
+                const size_t drainedBefore = end.output.size();
+                useSpace(p.get(), to);
+                if (finished) {
+                    CHECK(end.step(nullptr, end.block) && end.output.size() == drainedBefore);
+                    continue;
+                }
+                drainRest(end, start);
+                const size_t limit = size_t(end.delay)+end.tail;
+                zeros.push(PCM(2*size_t(drain)));
+                useSpace(q.get(), to);
+                zeros.push(PCM(2*(limit+rate-drain)));
+                CHECK(end.output.size() <= zeros.output.size());
+                CHECK(std::equal(end.output.begin(), end.output.end(), zeros.output.begin()));
+                if ((end.output.size()-start)/2 == limit) continue; // the hard limit cuts here
+                const float omitted = peakFrom(zeros.output, end.output.size());
+                if (omitted > 1e-5f)
+                    std::printf("%u Hz %g/%g -> %g/%g silence %g s moment %d: "
+                        "drained=%zu omitted peak=%g\n", rate, move.room, move.decay,
+                        move.toRoom, move.toDecay, seconds, int(moment),
+                        (end.output.size()-start)/2, omitted);
+                worst = std::max(worst, omitted);
+            }
+    std::printf("%u Hz changed space omitted peak=%g\n", rate, worst);
+    CHECK(worst <= 1e-5f);
+}
+
+// Repeating the accepted space changes nothing: not one bit and not one frame.
+void repeatedSpaces(U rate) {
+    const auto input = tone(rate, rate/10);
+    const sm_reverb_space spaces[] = {space(presets[0]), space(10, 0.3f), space(200, 4)};
+    for (const auto &room : spaces) {
+        auto render = [&](bool repeat) {
+            // Start large, so the kept window can be longer than this space needs.
+            auto p = openSpace(rate, wetOnly(), space(200, 1.2f));
+            Stream run(p, 64, alternating);
+            run.push(input);
+            useSpace(p.get(), room);
+            auto again = [&] { if (repeat) useSpace(p.get(), room); };
+            for (U i = 0; i < rate/5/run.block; ++i) {
+                again();
+                run.push(PCM(2*size_t(run.block)));
+            }
+            const size_t start = run.output.size();
+            bool done;
+            do {
+                again();
+                done = run.step(nullptr, run.block);
+                CHECK((run.output.size()-start)/2 <= size_t(run.delay)+run.tail);
+            } while (!done);
+            const size_t finished = run.output.size();
+            again();
+            CHECK(run.step(nullptr, run.block) && run.output.size() == finished);
+            return run.output;
+        };
+        same(render(false), render(true));
+    }
+}
+
 // Schroeder backward integration with a T30 line fit (-5 to -35 dB), as in ISO 3382.
 double decayTime(U rate, const PCM &x) {
     std::vector<double> remaining(x.size()/2);
@@ -1271,6 +1363,8 @@ void reverb() {
         chunkedSpaces(rate);
         spaceTails(rate);
         grownTails(rate);
+        changedTails(rate);
+        repeatedSpaces(rate);
         customDecay(rate);
         clickFreeSpaces(rate);
     }
