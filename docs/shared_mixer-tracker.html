@@ -1,0 +1,1273 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>專案追蹤</title>
+<!--
+  Project Tracker Template v1.0
+  AGENT: 只修改下方 <script id="project-data"> 內的 JSON。CSS / JS 不需也不應修改。
+  規格請見 project-tracker-spec.md
+-->
+<style>
+:root{
+  --bg:#f7f8fa;--panel:#fff;--side:#fbfcfd;--text:#0f172a;--muted:#64748b;--faint:#94a3b8;--border:#e5e7eb;--hover:#f1f5f9;--active:#eef2ff;--accent:#4f46e5;--code:#f1f5f9;
+  --done:#16a34a;--in_progress:#eab308;--at_risk:#f97316;--blocked:#dc2626;--not_started:#94a3b8;
+  --alert-bg:#fef2f2;--alert-bd:#fecaca;--shadow:0 1px 2px rgba(15,23,42,.05);
+  font-family:"PingFang TC","Noto Sans TC","Microsoft JhengHei",system-ui,sans-serif;
+}
+[data-theme=dark]{--bg:#0b1020;--panel:#111827;--side:#0f1524;--text:#e5e7eb;--muted:#9ca3af;--faint:#6b7280;--border:#1f2937;--hover:#1a2234;--active:#1e1b4b;--accent:#818cf8;--code:#1f2937;--alert-bg:#2a1214;--alert-bd:#7f1d1d;}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font-size:14px;line-height:1.6}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;background:var(--code);padding:1px 6px;border-radius:4px;word-break:break-all}
+.app{display:grid;grid-template-columns:340px 1fr;height:100vh}
+aside{background:var(--side);border-right:1px solid var(--border);display:flex;flex-direction:column;min-height:0}
+.side-head{padding:16px 16px 12px;border-bottom:1px solid var(--border)}
+.p-title{font-weight:700;font-size:15px;line-height:1.4}
+.p-sub{color:var(--muted);font-size:12px;margin-top:2px}
+.counts{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px;font-size:12px;color:var(--muted)}
+.counts span{display:inline-flex;align-items:center;gap:4px}
+.dot{width:10px;height:10px;border-radius:50%;display:inline-block;flex:none;box-shadow:0 0 0 2px color-mix(in srgb,currentColor 0%,transparent)}
+.dot.lg{width:12px;height:12px}
+.controls{padding:12px 16px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:8px}
+.row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.btn{border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:6px;padding:5px 10px;font:inherit;font-size:12.5px;cursor:pointer}
+.btn:hover{background:var(--hover)}.btn.on{border-color:var(--accent);color:var(--accent);background:var(--active)}
+.btn.wide{flex:1;text-align:left;font-weight:600}
+input[type=search]{width:100%;border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:6px;padding:6px 10px;font:inherit;font-size:13px}
+.pill{border:1px solid var(--border);background:transparent;color:var(--muted);border-radius:999px;padding:2px 9px;font-size:11.5px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;font-family:inherit}
+.pill.on{color:var(--text);border-color:var(--accent);background:var(--active)}
+.lbl{font-size:11px;color:var(--faint);width:36px;flex:none}
+.tree{overflow:auto;flex:1;padding:6px 8px 20px}
+.group{margin-top:6px}
+.g-head{display:flex;align-items:center;gap:6px;padding:6px 8px;cursor:pointer;border-radius:6px;user-select:none}
+.g-head:hover{background:var(--hover)}
+.chev{width:12px;color:var(--faint);transition:transform .15s;font-size:10px}
+.group.collapsed .chev{transform:rotate(-90deg)}.group.collapsed .g-items{display:none}
+.g-title{font-weight:600;font-size:13px;flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.g-count{font-size:11.5px;color:var(--muted)}
+.bar{height:4px;background:var(--border);border-radius:4px;overflow:hidden;margin:0 8px 4px 26px}
+.bar>i{display:block;height:100%;background:var(--done)}
+.item{display:flex;align-items:center;gap:8px;padding:6px 8px 6px 14px;margin-left:12px;border-radius:6px;cursor:pointer;border-left:2px solid transparent}
+.item:hover{background:var(--hover)}
+.item.active{background:var(--active);border-left-color:var(--accent)}
+.i-id{font-family:ui-monospace,Menlo,monospace;font-size:11.5px;color:var(--muted);flex:none}
+.i-title{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px}
+.prio{font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:4px;flex:none;border:1px solid}
+.P0{color:#b91c1c;background:#fef2f2;border-color:#fecaca}.P1{color:#c2410c;background:#fff7ed;border-color:#fed7aa}
+.P2{color:#1d4ed8;background:#eff6ff;border-color:#bfdbfe}.P3{color:#475569;background:#f8fafc;border-color:#e2e8f0}
+[data-theme=dark] .prio{background:transparent}
+main{overflow:auto;min-width:0}
+.wrap{max-width:980px;margin:0 auto;padding:28px 32px 60px}
+.crumb{font-size:12px;color:var(--muted)}
+h1{font-size:22px;margin:4px 0 10px;line-height:1.35}
+.meta{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;color:var(--muted);font-size:12.5px}
+.spill{display:inline-flex;align-items:center;gap:6px;padding:2px 10px;border-radius:999px;font-weight:600;font-size:12.5px;border:1px solid var(--border);background:var(--panel)}
+.sec{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:16px 18px;margin-top:14px;box-shadow:var(--shadow)}
+.sec h2{font-size:13px;margin:0 0 10px;color:var(--muted);font-weight:600;letter-spacing:.02em;display:flex;gap:8px;align-items:center}
+.sec h2 .n{background:var(--hover);color:var(--muted);border-radius:999px;padding:0 7px;font-size:11px}
+.sec p{margin:0}
+.check{list-style:none;padding:0;margin:10px 0 0}.check li{display:flex;gap:8px;align-items:flex-start;padding:2px 0}
+.cb{width:15px;height:15px;border-radius:4px;border:1.5px solid var(--faint);flex:none;margin-top:3px;display:grid;place-items:center;font-size:10px;color:#fff}
+.cb.ok{background:var(--done);border-color:var(--done)}
+.check li.d span:last-child{color:var(--muted);text-decoration:line-through}
+.sub{font-size:12px;color:var(--faint);margin-top:12px;margin-bottom:2px}
+ol.next{margin:4px 0 0;padding-left:20px}
+.sec.alert{background:var(--alert-bg);border-color:var(--alert-bd)}
+.sec.alert h2{color:var(--blocked)}
+.blk{display:flex;gap:10px;padding:8px 0;border-top:1px dashed var(--alert-bd)}.blk:first-of-type{border-top:0;padding-top:0}
+.sev{font-size:11px;font-weight:700;border-radius:4px;padding:0 6px;height:18px;flex:none;margin-top:2px;color:#fff}
+.sev.high{background:var(--blocked)}.sev.medium{background:var(--at_risk)}.sev.low{background:var(--faint)}
+.blk small{color:var(--muted);display:block}
+.muted{color:var(--faint)}
+.rels{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:8px}
+.rel{display:flex;gap:10px;align-items:center;border:1px solid var(--border);border-radius:8px;padding:8px 10px;cursor:pointer;background:var(--panel)}
+.rel:hover{border-color:var(--accent);background:var(--hover)}
+.rtype{font-size:11px;padding:1px 7px;border-radius:4px;background:var(--hover);color:var(--muted);flex:none;font-weight:600}
+.rtype.depends_on{color:#7c3aed}.rtype.blocks{color:var(--blocked)}
+.rel .t{min-width:0;flex:1}.rel .t div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px}.rel .t small{color:var(--muted);font-size:11.5px}
+.refs{list-style:none;margin:0;padding:0}.refs li{display:flex;gap:10px;align-items:baseline;padding:7px 0;border-top:1px solid var(--border)}.refs li:first-child{border-top:0}
+.rb{font-size:11px;font-weight:600;padding:1px 7px;border-radius:4px;flex:none;border:1px solid var(--border);color:var(--muted);min-width:64px;text-align:center}
+.rb.code{color:#0f766e;border-color:#99f6e4}.rb.research{color:#7c3aed;border-color:#ddd6fe}.rb.doc{color:#1d4ed8;border-color:#bfdbfe}.rb.issue{color:#b91c1c;border-color:#fecaca}
+.refs .rt{min-width:0}.refs small{display:block;color:var(--muted)}
+.copy{border:0;background:none;color:var(--faint);cursor:pointer;font-size:11px;padding:0 4px}.copy:hover{color:var(--accent)}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px 16px}
+.card h3{margin:0 0 2px;font-size:14px}.card .bar{margin:10px 0 6px}
+.mini{display:flex;gap:4px;flex-wrap:wrap;margin-top:8px}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{border-bottom:1px solid var(--border);padding:7px 8px;text-align:center}th:first-child,td:first-child{text-align:left}th{color:var(--muted);font-weight:600;font-size:12px}
+td.z{color:var(--faint)}
+.bl-row{display:flex;gap:10px;padding:8px 0;border-top:1px solid var(--border);cursor:pointer}.bl-row:first-child{border-top:0}.bl-row:hover .i-title{color:var(--accent)}
+.empty{padding:20px;color:var(--faint);text-align:center;font-size:13px}
+.toast{position:fixed;bottom:18px;right:18px;background:var(--text);color:var(--bg);padding:6px 12px;border-radius:6px;font-size:12px;opacity:0;transition:opacity .2s;pointer-events:none}.toast.show{opacity:1}
+@media (max-width:860px){.app{grid-template-columns:1fr;height:auto}aside{max-height:55vh;border-right:0;border-bottom:1px solid var(--border)}.wrap{padding:20px 16px 40px}}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside>
+    <div class="side-head">
+      <div class="row" style="justify-content:space-between;flex-wrap:nowrap;align-items:flex-start">
+        <div style="min-width:0"><div class="p-title" id="pTitle"></div><div class="p-sub" id="pSub"></div></div>
+        <button class="btn" id="themeBtn" title="切換深淺色">◐</button>
+      </div>
+      <div class="counts" id="counts"></div>
+    </div>
+    <div class="controls">
+      <div class="row"><button class="btn wide" id="ovBtn">▦ 專案總覽 (Overview)</button></div>
+      <input type="search" id="q" placeholder="搜尋 ID、標題、內容…">
+      <div class="row"><span class="lbl">燈號</span><span id="fStatus" class="row" style="gap:4px"></span></div>
+      <div class="row"><span class="lbl">重要度</span><span id="fPrio" class="row" style="gap:4px"></span></div>
+      <div class="row"><span class="lbl">分組</span><button class="pill on" data-g="milestone">依 Milestone</button><button class="pill" data-g="priority">依重要度</button></div>
+    </div>
+    <nav class="tree" id="tree"></nav>
+  </aside>
+  <main><div class="wrap" id="detail"></div></main>
+</div>
+<div class="toast" id="toast"></div>
+
+<!-- ============================================================= -->
+<!-- AGENT: ONLY EDIT JSON BELOW                                    -->
+<!-- ============================================================= -->
+<script id="project-data" type="application/json">
+{
+  "schema_version": "1.0",
+  "project": {
+    "id": "shared_mixer",
+    "name": "共用後期混音庫（SharedMixer）",
+    "subtitle": "作品混成立體聲之後的聆聽鏈與公開 C API",
+    "owner": "hideman",
+    "version": "v1.4.0",
+    "updated_at": "2026-12-29",
+    "description": "兩個播放器（midi_player／tracker_music_player）共用的混音核心：輸入淨化→EQ→殘響→寬度→耳機串音→曲目增益→主音量→保護限幅→真峰值天花板。MIT 授權，只處理「作品已混成立體聲之後」的訊號，不負責還原、播放指令與介面。"
+  },
+  "milestones": [
+    {
+      "id": "M1",
+      "title": "M1 · 共用核心與 C API",
+      "description": "2026-12-22 完成，第三方鎖版與即時安全。",
+      "target_date": "2026-12-22"
+    },
+    {
+      "id": "M2",
+      "title": "M2 · 聽感：音場與串音",
+      "description": "v1.2.0／v1.3.0，殘響音場、耳機串音、殘響加速。",
+      "target_date": ""
+    },
+    {
+      "id": "M3",
+      "title": "M3 · 輸出天花板與真峰值",
+      "description": "v1.4.0，真峰值天花板與下游交付。",
+      "target_date": ""
+    },
+    {
+      "id": "M4",
+      "title": "M4 · 驗證、量測與發行",
+      "description": "自動檢查、跨語言、速度、發行。",
+      "target_date": ""
+    },
+    {
+      "id": "M5",
+      "title": "M5 · 播放器整合（外部專案負責）",
+      "description": "本庫不負責，僅追蹤狀態。",
+      "target_date": "2027-03-31"
+    }
+  ],
+  "items": [
+    {
+      "owner": "",
+      "updated_at": "2026-12-29",
+      "blockers": [],
+      "related_items": [],
+      "id": "M1-01",
+      "title": "共用核心訊號鏈與 C API v1",
+      "milestone": "M1",
+      "priority": "P0",
+      "status": "done",
+      "summary": "建立兩個播放器共用的後期混音核心訊號鏈與公開 C API v1：凍結函式簽名與 v1 設定布局，讓 midi_player／tracker_music_player 共用同一處理鏈。",
+      "current_status": {
+        "text": "已完成。訊號鏈順序與 C API v1 已定案，v1 設定布局與函式簽名凍結。",
+        "checklist": [
+          {
+            "text": "訊號鏈順序定案",
+            "done": true
+          },
+          {
+            "text": "C API v1 函式簽名凍結",
+            "done": true
+          },
+          {
+            "text": "v1 設定布局定案",
+            "done": true
+          }
+        ]
+      },
+      "references": [
+        {
+          "type": "code",
+          "title": "src/shared_mixer.cpp",
+          "path": "src/shared_mixer.cpp"
+        },
+        {
+          "type": "code",
+          "title": "include/shared_mixer.h",
+          "path": "include/shared_mixer.h"
+        },
+        {
+          "type": "doc",
+          "title": "docs/API.md",
+          "path": "docs/API.md"
+        },
+        {
+          "type": "doc",
+          "title": "docs/DESIGN.md",
+          "path": "docs/DESIGN.md"
+        }
+      ]
+    },
+    {
+      "owner": "",
+      "updated_at": "2026-12-29",
+      "blockers": [],
+      "related_items": [],
+      "id": "M1-02",
+      "title": "第三方鎖版、補丁與授權",
+      "milestone": "M1",
+      "priority": "P1",
+      "status": "done",
+      "summary": "鎖定第三方函式庫版本並獨立管理補丁與授權：Signalsmith Basics／DSP、libbs2b、libebur128，補丁獨立放 patches/，採 MIT 授權。",
+      "current_status": {
+        "text": "已完成。第三方版本已鎖版，補丁獨立放在 patches/ 並附授權聲明。",
+        "checklist": [
+          {
+            "text": "Signalsmith Basics／DSP 鎖版",
+            "done": true
+          },
+          {
+            "text": "libbs2b 鎖版",
+            "done": true
+          },
+          {
+            "text": "libebur128 鎖版",
+            "done": true
+          },
+          {
+            "text": "補丁獨立置於 patches/",
+            "done": true
+          },
+          {
+            "text": "MIT 授權",
+            "done": true
+          }
+        ]
+      },
+      "references": [
+        {
+          "type": "doc",
+          "title": "vendor/README.md",
+          "path": "vendor/README.md"
+        },
+        {
+          "type": "doc",
+          "title": "vendor/SHA256SUMS",
+          "path": "vendor/SHA256SUMS"
+        },
+        {
+          "type": "code",
+          "title": "patches/",
+          "path": "patches/"
+        }
+      ]
+    },
+    {
+      "owner": "",
+      "updated_at": "2026-12-29",
+      "blockers": [],
+      "related_items": [],
+      "id": "M1-03",
+      "title": "即時安全與失敗處理",
+      "milestone": "M1",
+      "priority": "P0",
+      "status": "done",
+      "summary": "確保即時路徑安全且失敗不輸出未受保護聲音：處理／排空／改設定零配置、不鎖、不 I/O；失敗輸出靜音；建立階段檢查所有參數。",
+      "current_status": {
+        "text": "已完成。即時路徑不配置／釋放記憶體、不鎖定、不等待、不做 I/O；失敗時輸出靜音，不送出未受保護的聲音。",
+        "checklist": [
+          {
+            "text": "處理／排空／改設定零配置、不鎖、不 I/O",
+            "done": true
+          },
+          {
+            "text": "失敗輸出靜音",
+            "done": true
+          },
+          {
+            "text": "建立階段檢查所有參數",
+            "done": true
+          }
+        ]
+      },
+      "references": [
+        {
+          "type": "code",
+          "title": "tests/runtime/sm_runtime.cpp",
+          "path": "tests/runtime/sm_runtime.cpp"
+        },
+        {
+          "type": "doc",
+          "title": "docs/DESIGN.md",
+          "path": "docs/DESIGN.md"
+        }
+      ]
+    },
+    {
+      "owner": "",
+      "updated_at": "2026-12-29",
+      "blockers": [],
+      "related_items": [],
+      "id": "M1-04",
+      "title": "曲目響度匹配（預設關閉）",
+      "milestone": "M1",
+      "priority": "P2",
+      "status": "done",
+      "summary": "提供預設關閉的曲目響度匹配：以 libebur128 離線量測整曲響度，套用固定增益，不壓縮曲內動態。",
+      "current_status": {
+        "text": "已完成。預設關閉；啟用時以固定增益匹配整曲響度，不壓縮曲內動態。",
+        "checklist": [
+          {
+            "text": "libebur128 離線量測整曲響度",
+            "done": true
+          },
+          {
+            "text": "套固定增益",
+            "done": true
+          },
+          {
+            "text": "不壓縮曲內動態",
+            "done": true
+          },
+          {
+            "text": "預設關閉",
+            "done": true
+          }
+        ]
+      },
+      "references": [
+        {
+          "type": "code",
+          "title": "src/shared_mixer.cpp",
+          "path": "src/shared_mixer.cpp"
+        },
+        {
+          "type": "doc",
+          "title": "docs/API.md",
+          "path": "docs/API.md"
+        }
+      ]
+    },
+    {
+      "owner": "",
+      "updated_at": "2026-12-29",
+      "blockers": [],
+      "related_items": [],
+      "id": "M2-01",
+      "title": "四種殘響音場與自訂",
+      "milestone": "M2",
+      "priority": "P1",
+      "status": "done",
+      "summary": "提供四種殘響音場與自訂參數，並可在播放中切換：小房間／室內廳／中型廳／大廳，加自訂大小、長度、比例，平滑過渡。",
+      "current_status": {
+        "text": "已完成。四種殘響音場與自訂參數可用，播放中可切換並平滑過渡。",
+        "checklist": [
+          {
+            "text": "小房間／室內廳／中型廳／大廳四種音場",
+            "done": true
+          },
+          {
+            "text": "自訂大小、長度、比例",
+            "done": true
+          },
+          {
+            "text": "播放中可切換",
+            "done": true
+          },
+          {
+            "text": "平滑過渡",
+            "done": true
+          }
+        ]
+      },
+      "references": [
+        {
+          "type": "doc",
+          "title": "docs/RELEASE-1.3.0.md",
+          "path": "docs/RELEASE-1.3.0.md"
+        },
+        {
+          "type": "code",
+          "title": "src/shared_mixer.cpp",
+          "path": "src/shared_mixer.cpp"
+        },
+        {
+          "type": "code",
+          "title": "tests/listening/reverb.cpp",
+          "path": "tests/listening/reverb.cpp"
+        }
+      ]
+    },
+    {
+      "owner": "",
+      "updated_at": "2026-12-29",
+      "blockers": [],
+      "related_items": [],
+      "id": "M2-02",
+      "title": "耳機串音（預設關閉）",
+      "milestone": "M2",
+      "priority": "P1",
+      "status": "done",
+      "summary": "提供預設關閉的耳機串音處理：使用 libbs2b，只在使用者開啟時套用；一般匯出不套用，僅匯出耳機版時套用。",
+      "current_status": {
+        "text": "已完成。預設關閉，只在使用者開啟時套用；一般匯出不套用，僅匯出耳機版套用。",
+        "checklist": [
+          {
+            "text": "libbs2b 串音",
+            "done": true
+          },
+          {
+            "text": "預設關閉",
+            "done": true
+          },
+          {
+            "text": "僅使用者開啟時套用",
+            "done": true
+          },
+          {
+            "text": "一般匯出不套用，僅匯出耳機版套用",
+            "done": true
+          }
+        ]
+      },
+      "references": [
+        {
+          "type": "code",
+          "title": "vendor/libbs2b/src/bs2b.c",
+          "path": "vendor/libbs2b/src/bs2b.c"
+        },
+        {
+          "type": "doc",
+          "title": "docs/DESIGN.md",
+          "path": "docs/DESIGN.md"
+        }
+      ]
+    },
+    {
+      "owner": "",
+      "updated_at": "2026-12-29",
+      "blockers": [],
+      "related_items": [],
+      "id": "M2-03",
+      "title": "殘響快取補丁與速度",
+      "milestone": "M2",
+      "priority": "P2",
+      "status": "done",
+      "summary": "以殘響快取補丁加速參數未變的處理：參數未變時重用係數與增益，輸出逐位元不變。",
+      "current_status": {
+        "text": "已完成。參數未變時重用係數與增益，輸出逐位元不變；60 秒長播即時倍率中位數 49.34→66.36 倍（負載高，只看趨勢）。",
+        "checklist": [
+          {
+            "text": "參數未變時重用係數與增益",
+            "done": true
+          },
+          {
+            "text": "輸出逐位元不變",
+            "done": true
+          },
+          {
+            "text": "60 秒長播即時倍率中位數 49.34→66.36 倍（負載高，只看趨勢）",
+            "done": true
+          }
+        ]
+      },
+      "references": [
+        {
+          "type": "code",
+          "title": "patches/basics-cache.patch",
+          "path": "patches/basics-cache.patch"
+        },
+        {
+          "type": "doc",
+          "title": "docs/EVIDENCE.md",
+          "path": "docs/EVIDENCE.md"
+        }
+      ]
+    },
+    {
+      "owner": "",
+      "updated_at": "2026-12-29",
+      "blockers": [],
+      "related_items": [],
+      "id": "M2-04",
+      "title": "聽感盲聽",
+      "milestone": "M2",
+      "priority": "P2",
+      "status": "at_risk",
+      "summary": "以盲聽確認聽感結論：目前的聽感檢查尚不足以宣稱結論。",
+      "current_status": {
+        "text": "有風險：目前只有公開標示、非盲聽的一輪，不足以宣稱聽感結論；這是既有限制，不是新的阻礙。",
+        "checklist": [
+          {
+            "text": "公開標示、非盲聽的一輪聽感檢查",
+            "done": true
+          },
+          {
+            "text": "盲聽紀錄",
+            "done": false
+          }
+        ],
+        "next_steps": [
+          "補齊盲聽紀錄後才能宣稱聽感結論"
+        ]
+      },
+      "references": [
+        {
+          "type": "doc",
+          "title": "tests/listening/README.md",
+          "path": "tests/listening/README.md"
+        },
+        {
+          "type": "doc",
+          "title": "docs/EVIDENCE.md",
+          "path": "docs/EVIDENCE.md"
+        }
+      ]
+    },
+    {
+      "owner": "",
+      "updated_at": "2026-12-29",
+      "blockers": [],
+      "related_items": [
+        {
+          "id": "M3-02",
+          "relation": "blocks"
+        }
+      ],
+      "id": "M3-01",
+      "title": "輸出天花板 v2 設定",
+      "milestone": "M3",
+      "priority": "P0",
+      "status": "done",
+      "summary": "新增輸出天花板 v2 設定：在 sm_settings 尾端加 output_ceiling_db（−6..0 dBFS，預設 0），並升級設定與庫版本；v1 快照仍接受且不讀越界欄位，天花板 0 的路徑逐位元不變。",
+      "current_status": {
+        "text": "已完成。SM_SETTINGS_VERSION 2、SM_LIBRARY_VERSION 0x010400；v1 快照仍接受且不讀越界欄位；超界回 SM_ERR_ARGUMENT；天花板 0 的路徑逐位元不變。",
+        "checklist": [
+          {
+            "text": "sm_settings 尾端加 output_ceiling_db（−6..0 dBFS，預設 0）",
+            "done": true
+          },
+          {
+            "text": "SM_SETTINGS_VERSION 2、SM_LIBRARY_VERSION 0x010400",
+            "done": true
+          },
+          {
+            "text": "v1 快照仍接受且不讀越界欄位",
+            "done": true
+          },
+          {
+            "text": "超界回 SM_ERR_ARGUMENT",
+            "done": true
+          },
+          {
+            "text": "天花板 0 的路徑逐位元不變",
+            "done": true
+          }
+        ]
+      },
+      "references": [
+        {
+          "type": "code",
+          "title": "include/shared_mixer.h",
+          "path": "include/shared_mixer.h"
+        },
+        {
+          "type": "code",
+          "title": "src/shared_mixer.cpp",
+          "path": "src/shared_mixer.cpp"
+        },
+        {
+          "type": "doc",
+          "title": "docs/API.md",
+          "path": "docs/API.md"
+        },
+        {
+          "type": "code",
+          "title": "tests/contract/contract.cpp",
+          "path": "tests/contract/contract.cpp"
+        }
+      ]
+    },
+    {
+      "owner": "",
+      "updated_at": "2026-12-29",
+      "blockers": [],
+      "related_items": [
+        {
+          "id": "M3-01",
+          "relation": "depends_on"
+        },
+        {
+          "id": "M3-03",
+          "relation": "blocks"
+        },
+        {
+          "id": "M3-04",
+          "relation": "related"
+        },
+        {
+          "id": "M4-03",
+          "relation": "related"
+        }
+      ],
+      "id": "M3-02",
+      "title": "4× 真峰值偵測",
+      "milestone": "M3",
+      "priority": "P0",
+      "status": "done",
+      "summary": "在天花板小於 0 時啟用 4× 真峰值偵測：只補真峰值超出樣本峰值的相對比值，避免在天花板處重複壓縮。",
+      "current_status": {
+        "text": "已完成。僅天花板 <0 時啟用，48 kHz 以下 4×、96 kHz 2×，係數同 libebur128（與 sm_meter_read 一致）；只補「真峰值超出樣本峰值」的相對比值，天花板處不重複壓縮；20 ms ramp、延遲不變、零配置。實測方波真峰值 −0.98 dBTP、滿刻度正弦樣本峰值 −1.00 dBFS。",
+        "checklist": [
+          {
+            "text": "僅天花板 <0 時啟用",
+            "done": true
+          },
+          {
+            "text": "48 kHz 以下 4×、96 kHz 2×，係數同 libebur128（與 sm_meter_read 一致）",
+            "done": true
+          },
+          {
+            "text": "只補真峰值超出樣本峰值的相對比值，天花板處不重複壓縮",
+            "done": true
+          },
+          {
+            "text": "20 ms ramp、延遲不變、零配置",
+            "done": true
+          },
+          {
+            "text": "實測方波真峰值 −0.98 dBTP、滿刻度正弦樣本峰值 −1.00 dBFS",
+            "done": true
+          }
+        ]
+      },
+      "references": [
+        {
+          "type": "code",
+          "title": "src/shared_mixer.cpp",
+          "path": "src/shared_mixer.cpp"
+        },
+        {
+          "type": "code",
+          "title": "tests/contract/contract.cpp",
+          "path": "tests/contract/contract.cpp"
+        },
+        {
+          "type": "doc",
+          "title": "docs/EVIDENCE.md",
+          "path": "docs/EVIDENCE.md"
+        }
+      ]
+    },
+    {
+      "owner": "",
+      "updated_at": "2026-12-29",
+      "blockers": [],
+      "related_items": [
+        {
+          "id": "M3-02",
+          "relation": "depends_on"
+        }
+      ],
+      "id": "M3-03",
+      "title": "下游交付文件",
+      "milestone": "M3",
+      "priority": "P1",
+      "status": "done",
+      "summary": "向下游 midi_player 交付真峰值天花板驗收資訊：六項驗收向量、真峰值成本、SwiftPM 目錄樹 SHA-256 與已知限制。",
+      "current_status": {
+        "text": "已完成。已交付六項驗收向量、真峰值成本（完整鏈 261→394 ns/frame、1.50×）、SwiftPM 目錄樹 SHA-256 與已知限制。",
+        "checklist": [
+          {
+            "text": "六項驗收向量",
+            "done": true
+          },
+          {
+            "text": "真峰值成本（完整鏈 261→394 ns/frame、1.50×）",
+            "done": true
+          },
+          {
+            "text": "SwiftPM 目錄樹 SHA-256",
+            "done": true
+          },
+          {
+            "text": "已知限制",
+            "done": true
+          }
+        ]
+      },
+      "references": [
+        {
+          "type": "doc",
+          "title": "docs/REPLY-true-peak-headroom.md",
+          "path": "docs/REPLY-true-peak-headroom.md"
+        },
+        {
+          "type": "doc",
+          "title": "docs/RELEASE-1.4.0.md",
+          "path": "docs/RELEASE-1.4.0.md"
+        },
+        {
+          "type": "link",
+          "title": "GitHub release v1.4.0",
+          "url": "https://github.com/cplus02/shared_mixer/releases/tag/v1.4.0"
+        }
+      ]
+    },
+    {
+      "owner": "",
+      "updated_at": "2026-12-29",
+      "blockers": [],
+      "related_items": [
+        {
+          "id": "M3-02",
+          "relation": "related"
+        }
+      ],
+      "id": "M3-04",
+      "title": "真峰值精度缺口",
+      "milestone": "M3",
+      "priority": "P2",
+      "status": "not_started",
+      "summary": "追蹤已知真峰值精度缺口：部分頻率與波形的實測值與天花板或基準有落差，尚未修復。",
+      "current_status": {
+        "text": "未開始。已知限制：44.1 kHz 的 12 kHz 正弦實測多壓 0.79 dB（−1.79 dBTP）；方波真峰值距天花板僅 0.02 dB；偵測濾波器與 401-tap Kaiser 基準差 −0.19…+0.00 dB。未修，已寫進 API 與回覆文件。",
+        "checklist": [],
+        "next_steps": [
+          "處理已知精度缺口"
+        ]
+      },
+      "references": [
+        {
+          "type": "doc",
+          "title": "docs/API.md",
+          "path": "docs/API.md"
+        },
+        {
+          "type": "doc",
+          "title": "docs/EVIDENCE.md",
+          "path": "docs/EVIDENCE.md"
+        }
+      ]
+    },
+    {
+      "owner": "",
+      "updated_at": "2026-12-29",
+      "blockers": [],
+      "related_items": [],
+      "id": "M4-01",
+      "title": "自動檢查 check.sh",
+      "milestone": "M4",
+      "priority": "P0",
+      "status": "done",
+      "summary": "以 check.sh 自動執行六階段檢查：vendor 校驗、Release CTest、Swift／Rust 互通、SwiftPM 離線套件、ASan+UBSan、TSan。",
+      "current_status": {
+        "text": "已完成。v1.4.0 全部 PASS。",
+        "checklist": [
+          {
+            "text": "vendor 校驗",
+            "done": true
+          },
+          {
+            "text": "Release CTest",
+            "done": true
+          },
+          {
+            "text": "Swift／Rust 互通",
+            "done": true
+          },
+          {
+            "text": "SwiftPM 離線套件",
+            "done": true
+          },
+          {
+            "text": "ASan+UBSan",
+            "done": true
+          },
+          {
+            "text": "TSan",
+            "done": true
+          },
+          {
+            "text": "v1.4.0 全部 PASS",
+            "done": true
+          }
+        ]
+      },
+      "references": [
+        {
+          "type": "code",
+          "title": "tests/check.sh",
+          "path": "tests/check.sh"
+        }
+      ]
+    },
+    {
+      "owner": "",
+      "updated_at": "2026-12-29",
+      "blockers": [],
+      "related_items": [],
+      "id": "M4-02",
+      "title": "跨語言互通與 SwiftPM 離線套件",
+      "milestone": "M4",
+      "priority": "P0",
+      "status": "done",
+      "summary": "驗證跨語言輸出位元一致與 SwiftPM 離線套件：Swift／Rust × 分離／交錯 × 多種幀數逐位元一致，預設設定互通雜湊自 v1.3.0 起未變。",
+      "current_status": {
+        "text": "已完成。16 組（Swift／Rust × 分離／交錯 × 1／64／333／4096 幀）逐位元一致；預設設定的互通雜湊自 v1.3.0 起未變。",
+        "checklist": [
+          {
+            "text": "16 組跨語言組合逐位元一致",
+            "done": true
+          },
+          {
+            "text": "SwiftPM 離線套件",
+            "done": true
+          },
+          {
+            "text": "預設設定互通雜湊自 v1.3.0 起未變",
+            "done": true
+          }
+        ]
+      },
+      "references": [
+        {
+          "type": "code",
+          "title": "tests/interop/run.sh",
+          "path": "tests/interop/run.sh"
+        },
+        {
+          "type": "doc",
+          "title": "swiftpm/README.md",
+          "path": "swiftpm/README.md"
+        },
+        {
+          "type": "code",
+          "title": "swiftpm/generate.sh",
+          "path": "swiftpm/generate.sh"
+        }
+      ]
+    },
+    {
+      "owner": "",
+      "updated_at": "2026-12-29",
+      "blockers": [],
+      "related_items": [
+        {
+          "id": "M3-02",
+          "relation": "related"
+        }
+      ],
+      "id": "M4-03",
+      "title": "速度量測",
+      "milestone": "M4",
+      "priority": "P2",
+      "status": "done",
+      "summary": "量測處理速度與真峰值偵測成本：以長播倍率與配對量測確認即時效能趨勢。",
+      "current_status": {
+        "text": "已完成。sm_longplay 60 秒預設路徑 76.6–78.4 倍即時；真峰值偵測成本以配對量測（兩版交錯 5 輪取中位數）。",
+        "checklist": [
+          {
+            "text": "sm_longplay 60 秒預設路徑 76.6–78.4 倍即時",
+            "done": true
+          },
+          {
+            "text": "真峰值偵測成本配對量測（兩版交錯 5 輪取中位數）",
+            "done": true
+          }
+        ]
+      },
+      "references": [
+        {
+          "type": "doc",
+          "title": "tests/runtime/README.md",
+          "path": "tests/runtime/README.md"
+        },
+        {
+          "type": "doc",
+          "title": "docs/EVIDENCE.md",
+          "path": "docs/EVIDENCE.md"
+        }
+      ]
+    },
+    {
+      "owner": "",
+      "updated_at": "2026-12-29",
+      "blockers": [],
+      "related_items": [
+        {
+          "id": "M5-01",
+          "relation": "blocks"
+        },
+        {
+          "id": "M4-06",
+          "relation": "related"
+        }
+      ],
+      "id": "M4-04",
+      "title": "v1.4.0 發行",
+      "milestone": "M4",
+      "priority": "P1",
+      "status": "done",
+      "summary": "發行 v1.4.0：建立標籤與 GitHub release，附 SwiftPM zip 與 SHA256SUMS。",
+      "current_status": {
+        "text": "已完成。commit 8021812 / 3e884de、標籤 v1.4.0、GitHub release 附 SwiftPM zip（SHA-256 ce031fb478c00c90ad778b4412520a55c0f5f015d979b65c1bd71d90b6794bfc）與 SHA256SUMS。",
+        "checklist": [
+          {
+            "text": "commit 8021812 / 3e884de",
+            "done": true
+          },
+          {
+            "text": "標籤 v1.4.0",
+            "done": true
+          },
+          {
+            "text": "GitHub release",
+            "done": true
+          },
+          {
+            "text": "SwiftPM zip（SHA-256 ce031fb478c00c90ad778b4412520a55c0f5f015d979b65c1bd71d90b6794bfc）",
+            "done": true
+          },
+          {
+            "text": "SHA256SUMS",
+            "done": true
+          }
+        ]
+      },
+      "references": [
+        {
+          "type": "link",
+          "title": "GitHub release v1.4.0",
+          "url": "https://github.com/cplus02/shared_mixer/releases/tag/v1.4.0"
+        },
+        {
+          "type": "doc",
+          "title": "docs/RELEASE-1.4.0.md",
+          "path": "docs/RELEASE-1.4.0.md"
+        }
+      ]
+    },
+    {
+      "owner": "",
+      "updated_at": "2026-12-29",
+      "blockers": [],
+      "related_items": [],
+      "id": "M4-05",
+      "title": "其他平台驗證",
+      "milestone": "M4",
+      "priority": "P3",
+      "status": "not_started",
+      "summary": "驗證其他平台：確認非 macOS arm64 平台的行為與效能。",
+      "current_status": {
+        "text": "未開始。目前只在 macOS arm64 驗證，其他平台不可推定通過（包含殘響延遲長度用 C++ 標準庫亂數分布的跨平台差異）。",
+        "checklist": [],
+        "next_steps": [
+          "在其他平台執行驗證"
+        ]
+      },
+      "references": [
+        {
+          "type": "doc",
+          "title": "docs/DESIGN.md",
+          "path": "docs/DESIGN.md"
+        }
+      ]
+    },
+    {
+      "owner": "",
+      "updated_at": "2026-12-29",
+      "blockers": [],
+      "related_items": [
+        {
+          "id": "M4-04",
+          "relation": "related"
+        }
+      ],
+      "id": "M4-06",
+      "title": "專案進度追蹤頁",
+      "milestone": "M4",
+      "priority": "P3",
+      "status": "done",
+      "summary": "建立並維護本專案進度追蹤頁：依 project-tracker-spec 建立，之後每次變更同步更新。",
+      "current_status": {
+        "text": "已完成。本頁依 project-tracker-spec 建立，之後每次變更同步更新。",
+        "checklist": [
+          {
+            "text": "依 project-tracker-spec 建立本頁",
+            "done": true
+          },
+          {
+            "text": "之後每次變更同步更新",
+            "done": true
+          }
+        ]
+      },
+      "references": [
+        {
+          "type": "code",
+          "title": "docs/shared_mixer-tracker.html",
+          "path": "docs/shared_mixer-tracker.html"
+        }
+      ]
+    },
+    {
+      "owner": "midi_player",
+      "updated_at": "2026-12-29",
+      "blockers": [],
+      "related_items": [
+        {
+          "id": "M4-04",
+          "relation": "depends_on"
+        },
+        {
+          "id": "M5-03",
+          "relation": "blocks"
+        },
+        {
+          "id": "M5-02",
+          "relation": "related"
+        }
+      ],
+      "id": "M5-01",
+      "title": "RMP／midi_player 升級 v1.4.0 並設天花板",
+      "milestone": "M5",
+      "priority": "P1",
+      "status": "in_progress",
+      "summary": "由 midi_player 升級至 v1.4.0 並設定輸出天花板：更換自身 Packages/SharedMixer 副本、更新 Scripts/deps.lock 的 SHARED_MIXER_SHA256、跑驗證腳本，並在 EngineRenderCore 設 output_ceiling_db = -1.0。",
+      "current_status": {
+        "text": "進行中（外部專案 midi_player 負責）。需換掉自身 Packages/SharedMixer 副本、更新 Scripts/deps.lock 的 SHARED_MIXER_SHA256 為 0844f488f28ca8572037dca9ec8f0384e07b2952b005cc1aa6bd29e41e668d68、跑 Scripts/verify-shared-mixer.sh，並在 EngineRenderCore 設 output_ceiling_db = -1.0。",
+        "checklist": [],
+        "next_steps": [
+          "更換 midi_player 自身 Packages/SharedMixer 副本",
+          "更新 Scripts/deps.lock 的 SHARED_MIXER_SHA256",
+          "執行 Scripts/verify-shared-mixer.sh",
+          "在 EngineRenderCore 設 output_ceiling_db = -1.0"
+        ]
+      },
+      "references": [
+        {
+          "type": "doc",
+          "title": "docs/REPLY-true-peak-headroom.md",
+          "path": "docs/REPLY-true-peak-headroom.md"
+        },
+        {
+          "type": "doc",
+          "title": "docs/RMP.md",
+          "path": "docs/RMP.md"
+        }
+      ]
+    },
+    {
+      "owner": "tracker_music_player",
+      "updated_at": "2026-12-29",
+      "blockers": [],
+      "related_items": [
+        {
+          "id": "M5-01",
+          "relation": "related"
+        }
+      ],
+      "id": "M5-02",
+      "title": "tracker_music_player 接入與舊鏈退役",
+      "milestone": "M5",
+      "priority": "P2",
+      "status": "in_progress",
+      "summary": "追蹤 tracker_music_player 接入 v1.4.0 與舊鏈退役：該專案由 desktop/host/build.rs 直接編譯本目錄，下次建置即吃到 v1.4.0。",
+      "current_status": {
+        "text": "進行中（外部專案 tracker_music_player 負責）。該專案由 desktop/host/build.rs 直接編譯本目錄，下次建置即吃到 v1.4.0；是否設天花板由該專案決定，預設 0 行為不變。",
+        "checklist": [],
+        "next_steps": [
+          "tracker_music_player 下次建置接入 v1.4.0",
+          "由 tracker_music_player 決定是否設定天花板"
+        ]
+      },
+      "references": [
+        {
+          "type": "doc",
+          "title": "docs/DESIGN.md",
+          "path": "docs/DESIGN.md"
+        }
+      ]
+    },
+    {
+      "owner": "midi_player",
+      "updated_at": "2026-12-29",
+      "blockers": [],
+      "related_items": [
+        {
+          "id": "M5-01",
+          "relation": "depends_on"
+        }
+      ],
+      "id": "M5-03",
+      "title": "CM-32L 與 11 首滿刻度曲目複驗",
+      "milestone": "M5",
+      "priority": "P1",
+      "status": "not_started",
+      "summary": "由下游複驗 CM-32L 與 11 首滿刻度曲目：以同曲目比較改前後的 sample peak／true peak 並更新基準。",
+      "current_status": {
+        "text": "未開始（外部專案 midi_player 負責）。本庫沒有那些曲目；需由下游以同曲目比較改前後的 sample peak／true peak 並更新基準。",
+        "checklist": [],
+        "next_steps": [
+          "以同曲目比較改前後的 sample peak／true peak",
+          "更新基準"
+        ]
+      },
+      "references": [
+        {
+          "type": "doc",
+          "title": "docs/REPLY-true-peak-headroom.md",
+          "path": "docs/REPLY-true-peak-headroom.md"
+        }
+      ]
+    }
+  ]
+}
+</script>
+<!-- ============================================================= -->
+<!-- AGENT: ONLY EDIT JSON ABOVE — DO NOT EDIT ANYTHING BELOW       -->
+<!-- ============================================================= -->
+
+<script>
+(function(){
+"use strict";
+var STATUS={done:{label:"已完成",color:"#16a34a"},in_progress:{label:"進行中",color:"#eab308"},at_risk:{label:"有風險",color:"#f97316"},blocked:{label:"受阻",color:"#dc2626"},not_started:{label:"未開始",color:"#94a3b8"}};
+var SORDER=["blocked","at_risk","in_progress","not_started","done"];
+var PRIO={P0:"關鍵",P1:"高",P2:"中",P3:"低"};var PORDER=["P0","P1","P2","P3"];
+var REL={depends_on:"依賴",blocks:"阻擋",related:"相關",duplicates:"重複",parent:"上層",child:"子項"};
+var REF={code:"程式實作",research:"研究資料",doc:"文件",issue:"Issue",link:"連結",note:"筆記"};
+var SEV={high:"高",medium:"中",low:"低"};
+var D, byId={}, state={view:null,q:"",fs:{},fp:{},group:"milestone",collapsed:{}};
+var $=function(id){return document.getElementById(id)};
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
+function dot(st,lg){var s=STATUS[st]||STATUS.not_started;return '<span class="dot'+(lg?' lg':'')+'" style="background:'+s.color+'" title="'+s.label+'"></span>'}
+function prio(p){return PRIO[p]?'<span class="prio '+p+'" title="'+PRIO[p]+'">'+p+'</span>':''}
+function arr(x){return Array.isArray(x)?x:[]}
+function isUrl(u){return /^https?:\/\//i.test(u||"")}
+function toast(m){var t=$("toast");t.textContent=m;t.classList.add("show");setTimeout(function(){t.classList.remove("show")},1200)}
+
+try{D=JSON.parse($("project-data").textContent)}catch(e){document.body.innerHTML='<div class="empty" style="color:#dc2626">project-data JSON 解析失敗：'+esc(e.message)+'</div>';console.error(e);return}
+D.project=D.project||{};D.milestones=arr(D.milestones);D.items=arr(D.items);
+D.items.forEach(function(it){byId[it.id]=it});
+D.items.forEach(function(it){arr(it.related_items).forEach(function(r){if(!byId[r.id])console.warn("[tracker] "+it.id+" 的 related_items 指向不存在的 ID: "+r.id)});if(it.status==="blocked"&&!arr(it.blockers).length)console.warn("[tracker] "+it.id+" status=blocked 但 blockers 為空")});
+var msById={};D.milestones.forEach(function(m){msById[m.id]=m});
+function msTitle(id){return msById[id]?msById[id].title:(id||"未指定")}
+function byPrio(a,b){return PORDER.indexOf(a.priority)-PORDER.indexOf(b.priority)||String(a.id).localeCompare(String(b.id))}
+
+document.title=(D.project.name||"專案")+" · 專案追蹤";
+$("pTitle").textContent=D.project.name||"未命名專案";
+$("pSub").textContent=[D.project.subtitle,D.project.version,D.project.updated_at?"更新 "+D.project.updated_at:""].filter(Boolean).join(" · ");
+$("counts").innerHTML=SORDER.map(function(s){var n=D.items.filter(function(i){return i.status===s}).length;return '<span>'+dot(s)+STATUS[s].label+' '+n+'</span>'}).join("");
+$("fStatus").innerHTML=SORDER.map(function(s){return '<button class="pill" data-s="'+s+'" title="'+STATUS[s].label+'">'+dot(s)+STATUS[s].label+'</button>'}).join("");
+$("fPrio").innerHTML=PORDER.map(function(p){return '<button class="pill" data-p="'+p+'">'+p+' '+PRIO[p]+'</button>'}).join("");
+
+function match(it){
+  var fs=Object.keys(state.fs).filter(function(k){return state.fs[k]}),fp=Object.keys(state.fp).filter(function(k){return state.fp[k]});
+  if(fs.length&&fs.indexOf(it.status)<0)return false;if(fp.length&&fp.indexOf(it.priority)<0)return false;
+  if(state.q){var hay=JSON.stringify(it).toLowerCase();if(hay.indexOf(state.q)<0)return false}
+  return true}
+
+function renderTree(){
+  var groups=state.group==="milestone"
+    ? D.milestones.map(function(m){return{key:m.id,title:m.title,items:D.items.filter(function(i){return i.milestone===m.id})}})
+        .concat([{key:"_none",title:"未指定 Milestone",items:D.items.filter(function(i){return!msById[i.milestone]})}])
+    : PORDER.map(function(p){return{key:p,title:p+" · "+PRIO[p],items:D.items.filter(function(i){return i.priority===p})}});
+  var h="";
+  groups.forEach(function(g){
+    if(!g.items.length)return;
+    var done=g.items.filter(function(i){return i.status==="done"}).length,tot=g.items.length;
+    var vis=g.items.filter(match).sort(state.group==="milestone"?byPrio:function(a,b){return String(a.id).localeCompare(String(b.id))});
+    if(!vis.length&&(state.q||Object.keys(state.fs).some(function(k){return state.fs[k]})||Object.keys(state.fp).some(function(k){return state.fp[k]})))return;
+    var col=state.collapsed[state.group+g.key];
+    h+='<div class="group'+(col?' collapsed':'')+'"><div class="g-head" data-gk="'+esc(state.group+g.key)+'"><span class="chev">▼</span><span class="g-title">'+esc(g.title)+'</span><span class="g-count">'+done+' / '+tot+'</span></div>';
+    h+='<div class="bar"><i style="width:'+(tot?Math.round(done/tot*100):0)+'%"></i></div><div class="g-items">';
+    vis.forEach(function(it){h+='<div class="item'+(state.view===it.id?' active':'')+'" data-id="'+esc(it.id)+'">'+dot(it.status)+'<span class="i-id">'+esc(it.id)+'</span><span class="i-title" title="'+esc(it.title)+'">'+esc(it.title)+'</span>'+prio(it.priority)+'</div>'});
+    h+='</div></div>'});
+  $("tree").innerHTML=h||'<div class="empty">沒有符合條件的項目</div>';
+  $("ovBtn").classList.toggle("on",state.view==="overview")}
+
+function renderItem(it){
+  var s=STATUS[it.status]||STATUS.not_started,cs=it.current_status;
+  if(typeof cs==="string")cs={text:cs};cs=cs||{};
+  var h='<div class="crumb">'+esc(msTitle(it.milestone))+'</div><h1><span class="i-id" style="font-size:15px;margin-right:8px">'+esc(it.id)+'</span>'+esc(it.title)+'</h1>';
+  h+='<div class="meta"><span class="spill">'+dot(it.status,1)+s.label+'</span>'+prio(it.priority)+' <span>重要度：'+(PRIO[it.priority]||"—")+'</span>'+(it.owner?'<span>負責人：'+esc(it.owner)+'</span>':'')+(it.updated_at?'<span>更新：'+esc(it.updated_at)+'</span>':'')+'</div>';
+  h+='<section class="sec"><h2>簡介</h2><p>'+(it.summary?esc(it.summary):'<span class="muted">尚未填寫</span>')+'</p></section>';
+  h+='<section class="sec"><h2>現在狀態</h2><p>'+(cs.text?esc(cs.text):'<span class="muted">尚未填寫</span>')+'</p>';
+  var cl=arr(cs.checklist);if(cl.length){var dn=cl.filter(function(c){return c.done}).length;h+='<div class="sub">檢查清單 '+dn+' / '+cl.length+'</div><ul class="check">'+cl.map(function(c){return '<li class="'+(c.done?'d':'')+'"><span class="cb'+(c.done?' ok':'')+'">'+(c.done?'✓':'')+'</span><span>'+esc(c.text)+'</span></li>'}).join("")+'</ul>'}
+  var ns=arr(cs.next_steps);if(ns.length)h+='<div class="sub">下一步</div><ol class="next">'+ns.map(function(n){return'<li>'+esc(n)+'</li>'}).join("")+'</ol>';
+  h+='</section>';
+  var bl=arr(it.blockers);
+  if(bl.length){h+='<section class="sec alert"><h2>⛔ Blocker <span class="n">'+bl.length+'</span></h2>'+bl.map(function(b){var sv=SEV[b.severity]?b.severity:"medium";return '<div class="blk"><span class="sev '+sv+'">'+SEV[sv]+'</span><div><div>'+esc(b.description)+'</div><small>'+[b.owner?"處理人："+esc(b.owner):"",b.since?"自 "+esc(b.since):""].filter(Boolean).join(" · ")+'</small></div></div>'}).join("")+'</section>'}
+  else h+='<section class="sec"><h2>Blocker</h2><p class="muted">✓ 目前沒有 blocker</p></section>';
+  var rl=arr(it.related_items);
+  h+='<section class="sec"><h2>相關條目 <span class="n">'+rl.length+'</span></h2>'+(rl.length?'<div class="rels">'+rl.map(function(r){var t=byId[r.id];var rt=REL[r.relation]?r.relation:"related";
+    if(!t)return '<div class="rel" style="cursor:default;opacity:.6"><span class="rtype">'+REL[rt]+'</span><div class="t"><div>'+esc(r.id)+'（不存在）</div></div></div>';
+    return '<div class="rel" data-id="'+esc(t.id)+'"><span class="rtype '+rt+'">'+REL[rt]+'</span>'+dot(t.status)+'<div class="t"><div><span class="i-id">'+esc(t.id)+'</span> '+esc(t.title)+'</div><small>'+(STATUS[t.status]||STATUS.not_started).label+(r.note?' · '+esc(r.note):'')+'</small></div>'+prio(t.priority)+'</div>'}).join("")+'</div>':'<p class="muted">無</p>')+'</section>';
+  var rf=arr(it.references);
+  h+='<section class="sec"><h2>實作／研究參考來源 <span class="n">'+rf.length+'</span></h2>'+(rf.length?'<ul class="refs">'+rf.map(function(r){var ty=REF[r.type]?r.type:"link";var loc=r.url||r.path||"";var body;
+    if(isUrl(loc))body='<a href="'+esc(loc)+'" target="_blank" rel="noopener">'+esc(r.title||loc)+'</a><small>'+esc(loc)+'</small>';
+    else if(loc)body='<span>'+esc(r.title||loc)+'</span><small><code>'+esc(loc)+'</code><button class="copy" data-copy="'+esc(loc)+'">複製</button></small>';
+    else body='<span>'+esc(r.title)+'</span>';
+    if(r.note)body+='<small>'+esc(r.note)+'</small>';
+    return '<li><span class="rb '+ty+'">'+REF[ty]+'</span><div class="rt">'+body+'</div></li>'}).join("")+'</ul>':'<p class="muted">無</p>')+'</section>';
+  return h}
+
+function renderOverview(){
+  var p=D.project,tot=D.items.length,done=D.items.filter(function(i){return i.status==="done"}).length;
+  var h='<div class="crumb">專案總覽</div><h1>'+esc(p.name||"")+'</h1><div class="meta">'+[p.subtitle,p.owner?"負責人："+p.owner:"",p.version,p.updated_at?"更新："+p.updated_at:""].filter(Boolean).map(function(x){return'<span>'+esc(x)+'</span>'}).join("")+'<span class="spill">整體完成 '+done+' / '+tot+'（'+(tot?Math.round(done/tot*100):0)+'%）</span></div>';
+  if(p.description)h+='<section class="sec"><p>'+esc(p.description)+'</p></section>';
+  h+='<section class="sec"><h2>Milestone 進度</h2><div class="cards">'+D.milestones.map(function(m){var its=D.items.filter(function(i){return i.milestone===m.id}).sort(byPrio),d=its.filter(function(i){return i.status==="done"}).length;
+    return '<div class="card"><h3>'+esc(m.title)+'</h3><div class="muted" style="font-size:12px">'+esc(m.description||"")+(m.target_date?' · 目標 '+esc(m.target_date):'')+'</div><div class="bar"><i style="width:'+(its.length?Math.round(d/its.length*100):0)+'%"></i></div><div style="font-size:12px;color:var(--muted)">'+d+' / '+its.length+' 完成</div><div class="mini">'+its.map(function(i){return '<span class="pill" data-id="'+esc(i.id)+'">'+dot(i.status)+esc(i.id)+'</span>'}).join("")+'</div></div>'}).join("")+'</div></section>';
+  h+='<section class="sec"><h2>重要度 × 狀態</h2><table><tr><th>重要度</th>'+SORDER.map(function(s){return'<th>'+dot(s)+' '+STATUS[s].label+'</th>'}).join("")+'<th>合計</th></tr>'+PORDER.map(function(pp){var row=D.items.filter(function(i){return i.priority===pp});return '<tr><td>'+prio(pp)+' '+PRIO[pp]+'</td>'+SORDER.map(function(s){var n=row.filter(function(i){return i.status===s}).length;return'<td class="'+(n?'':'z')+'">'+n+'</td>'}).join("")+'<td><b>'+row.length+'</b></td></tr>'}).join("")+'</table></section>';
+  var bl=D.items.filter(function(i){return arr(i.blockers).length}).sort(byPrio);
+  h+='<section class="sec'+(bl.length?' alert':'')+'"><h2>'+(bl.length?'⛔ ':'')+'目前 Blockers <span class="n">'+bl.reduce(function(a,i){return a+i.blockers.length},0)+'</span></h2>'+(bl.length?bl.map(function(i){return i.blockers.map(function(b){return '<div class="bl-row" data-id="'+esc(i.id)+'">'+dot(i.status)+'<span class="i-id">'+esc(i.id)+'</span><div style="flex:1;min-width:0"><div class="i-title" style="white-space:normal">'+esc(i.title)+'</div><small class="muted">'+esc(b.description)+(b.owner?' · '+esc(b.owner):'')+'</small></div>'+prio(i.priority)+'</div>'}).join("")}).join(""):'<p class="muted">✓ 沒有 blocker</p>')+'</section>';
+  return h}
+
+function render(){
+  var it=byId[state.view];
+  $("detail").innerHTML=it?renderItem(it):renderOverview();
+  renderTree();
+  var a=document.querySelector(".item.active");if(a&&a.scrollIntoViewIfNeeded)a.scrollIntoViewIfNeeded(false)}
+function go(v){state.view=v;var h=v==="overview"?"#overview":"#"+encodeURIComponent(v);if(location.hash!==h)history.replaceState(null,"",h);render();document.querySelector("main").scrollTop=0}
+
+document.addEventListener("click",function(e){
+  var c=e.target.closest("[data-copy]");if(c){var v=c.getAttribute("data-copy");(navigator.clipboard?navigator.clipboard.writeText(v):Promise.reject()).then(function(){toast("已複製")},function(){toast(v)});return}
+  var g=e.target.closest(".g-head");if(g){var k=g.getAttribute("data-gk");state.collapsed[k]=!state.collapsed[k];renderTree();return}
+  var s=e.target.closest("[data-s]");if(s){var sv=s.getAttribute("data-s");state.fs[sv]=!state.fs[sv];s.classList.toggle("on");renderTree();return}
+  var p=e.target.closest("[data-p]");if(p){var pv=p.getAttribute("data-p");state.fp[pv]=!state.fp[pv];p.classList.toggle("on");renderTree();return}
+  var gb=e.target.closest("[data-g]");if(gb){state.group=gb.getAttribute("data-g");document.querySelectorAll("[data-g]").forEach(function(b){b.classList.toggle("on",b===gb)});renderTree();return}
+  var d=e.target.closest("[data-id]");if(d){go(d.getAttribute("data-id"))}});
+$("ovBtn").onclick=function(){go("overview")};
+$("q").addEventListener("input",function(e){state.q=e.target.value.trim().toLowerCase();renderTree()});
+var saved=null;try{saved=localStorage.getItem("pt-theme")}catch(e){}
+if(saved)document.documentElement.setAttribute("data-theme",saved);
+$("themeBtn").onclick=function(){var t=document.documentElement.getAttribute("data-theme")==="dark"?"light":"dark";document.documentElement.setAttribute("data-theme",t);try{localStorage.setItem("pt-theme",t)}catch(e){}};
+window.addEventListener("hashchange",function(){var h=decodeURIComponent(location.hash.slice(1));if(h&&h!==state.view&&(byId[h]||h==="overview")){state.view=h;render()}});
+
+var h0=decodeURIComponent(location.hash.slice(1));
+var first=D.items.slice().sort(byPrio).find(function(i){return i.status==="blocked"||i.status==="in_progress"||i.status==="at_risk"});
+state.view=(byId[h0]||h0==="overview")?h0:(first?first.id:(D.items[0]?D.items[0].id:"overview"));
+render();
+})();
+</script>
+</body>
+</html>

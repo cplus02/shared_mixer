@@ -63,6 +63,8 @@ sh swiftpm/check.sh "$b/libshared_mixer.a"
 | [docs/DESIGN.md](docs/DESIGN.md) | 分工、接法、實作順序、驗收門檻 | 動手實作前 |
 | [docs/RMP.md](docs/RMP.md) | RMP 需求、限制、接入風險與成本估算 | 設計 API、評估改造範圍時 |
 | [docs/EVIDENCE.md](docs/EVIDENCE.md) | 盲聽、量測、已知漏洞、測試限制 | 想知道為什麼這樣選 |
+| [docs/REPLY-true-peak-headroom.md](docs/REPLY-true-peak-headroom.md) | 輸出天花板與真峰值的下游交付說明、六項驗收 | 播放器換版時 |
+| [docs/shared_mixer-tracker.html](docs/shared_mixer-tracker.html) | 專案進度追蹤頁（開瀏覽器看） | 想知道現在做到哪 |
 
 ## 待負責人決定
 
