@@ -178,11 +178,11 @@ void meterErrors() {
 }
 
 void errors() {
-    CHECK(flat.version == 1 && flat.master_gain == 1 && flat.width == 1);
-    CHECK(flat.crossfeed == 0 && flat.reverb_mix == 0);
+    CHECK(flat.version == 2 && flat.master_gain == 1 && flat.width == 1);
+    CHECK(flat.crossfeed == 0 && flat.reverb_mix == 0 && flat.output_ceiling_db == 0);
     for (float db : flat.eq_db) CHECK(db == 0);
-    CHECK(SM_LIBRARY_VERSION == 0x010300u && sm_library_version() == SM_LIBRARY_VERSION);
-    CHECK(SM_API_VERSION == 1 && SM_SETTINGS_VERSION == 1);
+    CHECK(SM_LIBRARY_VERSION == 0x010400u && sm_library_version() == SM_LIBRARY_VERSION);
+    CHECK(SM_API_VERSION == 1 && SM_SETTINGS_VERSION == 2);
     sm_destroy(nullptr);
     meterErrors();
     float frame[2] = {}, lufs = 0;
@@ -208,7 +208,7 @@ void errors() {
             sm_mixer *out = m;
             CHECK(sm_create(api, rate, cap, mode, s, &out) == error && !out);
         };
-        for (U v : {0u, 2u, UINT32_MAX}) {
+        for (U v : {0u, 3u, UINT32_MAX}) {
             fail(v, 48000, 2, bypass, &flat, SM_ERR_VERSION);
             auto bad = flat;
             bad.version = v;
@@ -874,6 +874,278 @@ void sound() {
     }
 }
 
+sm_settings ceilingSettings(float db) {
+    auto s = flat;
+    s.output_ceiling_db = db;
+    return s;
+}
+
+PCM squareWave(U rate, U frames, double hz = 1000, double amp = 1) {
+    PCM x(2*size_t(frames));
+    for (U i = 0; i < frames; ++i) {
+        const uint64_t phase = uint64_t(i)*uint64_t(hz*1000)/rate % 1000;
+        const float v = float(phase < 500 ? amp : -amp);
+        x[2*i] = x[2*i+1] = v;
+    }
+    return x;
+}
+
+PCM sineWave(U rate, U frames, double hz, double amp) {
+    PCM x(2*size_t(frames));
+    for (U i = 0; i < frames; ++i) {
+        const float v = float(amp*std::sin(6.283185307179586*hz*i/rate));
+        x[2*i] = x[2*i+1] = v;
+    }
+    return x;
+}
+
+double peakAbs(const PCM &x, size_t begin, size_t end) {
+    double highest = 0;
+    for (size_t i = begin; i < end; ++i) highest = std::max(highest, double(std::abs(x[i])));
+    return highest;
+}
+
+double adjacentPeak(const PCM &x, size_t frameBegin, size_t frameEnd) {
+    double highest = 0;
+    for (size_t f = frameBegin; f < frameEnd; ++f)
+        for (U ch = 0; ch < 2; ++ch)
+            highest = std::max(highest, std::abs(double(x[2*f+ch]) - x[2*(f-1)+ch]));
+    return highest;
+}
+
+// Peak third difference per channel, as in clickFreeSpaces below.
+double thirdDiffPeak(const PCM &x, size_t frameBegin, size_t frameEnd) {
+    double highest = 0;
+    for (size_t f = frameBegin; f < frameEnd; ++f)
+        for (U ch = 0; ch < 2; ++ch) {
+            const size_t i = 2*f + ch;
+            highest = std::max(highest,
+                std::abs(double(x[i]) - 3.0*x[i-2] + 3.0*x[i-4] - x[i-6]));
+        }
+    return highest;
+}
+
+void ceiling() {
+    CHECK(SM_SETTINGS_VERSION == 2);
+    CHECK(SM_LIBRARY_VERSION == 0x010400u && sm_library_version() == SM_LIBRARY_VERSION);
+    CHECK(flat.output_ceiling_db == 0);
+    for (U rate : rates) {
+        auto a = open(rate, ceilingSettings(0)), b = open(rate, ceilingSettings(-6));
+        CHECK(sm_delay_frames(a.get()) == sm_delay_frames(b.get()));
+        CHECK(sm_max_tail_frames(a.get()) == sm_max_tail_frames(b.get()));
+    }
+
+    // Range: endpoints accepted, everything outside rejected (never clamped).
+    auto rangeMixer = open(48000);
+    for (float db : {0.0f, -0.0f, -6.0f, -1.0f}) {
+        auto s = ceilingSettings(db);
+        sm_mixer *out = nullptr;
+        CHECK(sm_create(SM_API_VERSION, 48000, 4096, 0, &s, &out) == SM_OK && out);
+        sm_destroy(out);
+        CHECK(sm_set_settings(rangeMixer.get(), &s) == SM_OK);
+        CHECK(sm_update_settings(rangeMixer.get(), &s) == SM_OK);
+    }
+    for (float db : {0.0001f, -6.0001f, nanSample, inf, -inf}) {
+        auto s = ceilingSettings(db);
+        sm_mixer *out = rangeMixer.get();
+        CHECK(sm_create(SM_API_VERSION, 48000, 4096, 0, &s, &out) == SM_ERR_ARGUMENT && !out);
+        CHECK(sm_set_settings(rangeMixer.get(), &s) == SM_ERR_ARGUMENT);
+        CHECK(sm_update_settings(rangeMixer.get(), &s) == SM_ERR_ARGUMENT);
+    }
+    {
+        auto s = ceilingSettings(-1);
+        s.version = 3;
+        sm_mixer *out = rangeMixer.get();
+        CHECK(sm_create(SM_API_VERSION, 48000, 4096, 0, &s, &out) == SM_ERR_VERSION && !out);
+        CHECK(sm_set_settings(rangeMixer.get(), &s) == SM_ERR_VERSION);
+    }
+
+    // v1 snapshot: a struct holding only the v1 fields, trailed by a poison
+    // -6 dB value that must never be read (it would change the output).
+    struct V1 {
+        uint32_t version;
+        float eq_db[10];
+        float reverb_mix, width, master_gain;
+        uint32_t crossfeed;
+    };
+    struct V1Snapshot { V1 v1; float poison; };
+    static_assert(sizeof(V1Snapshot) == sizeof(sm_settings), "v1 fields plus one float");
+    auto base = effects();
+    V1Snapshot snap{};
+    snap.v1.version = 1;
+    for (int i = 0; i < 10; ++i) snap.v1.eq_db[i] = base.eq_db[i];
+    snap.v1.reverb_mix = base.reverb_mix;
+    snap.v1.width = base.width;
+    snap.v1.master_gain = base.master_gain;
+    snap.v1.crossfeed = base.crossfeed;
+    snap.poison = -6.0f;
+    const auto *v1ptr = reinterpret_cast<const sm_settings*>(&snap);
+    PCM probe(2*8192);
+    for (size_t i = 0; i < probe.size(); ++i)
+        probe[i] = float(std::sin(0.01*double(i)))*0.75f;
+    auto renderV1 = [&] {
+        sm_mixer *p = nullptr;
+        CHECK(sm_create(SM_API_VERSION, 48000, 4096, 0, v1ptr, &p) == SM_OK && p);
+        Mixer holder(p, sm_destroy);
+        Stream run(holder);
+        run.push(probe);
+        run.finish();
+        return run.output;
+    };
+    auto renderV2 = [&] {
+        auto p = open(48000, base);
+        Stream run(p);
+        run.push(probe);
+        run.finish();
+        return run.output;
+    };
+    same(renderV2(), renderV1());
+    {
+        auto p = open(48000);
+        CHECK(sm_set_settings(p.get(), v1ptr) == SM_OK);
+        CHECK(sm_reset(p.get()) == SM_OK);
+        Stream run(p);
+        run.push(probe);
+        run.finish();
+        same(renderV2(), run.output);
+    }
+
+    // Ceiling guard: full-scale 1 kHz square at -1 dBFS.
+    const double bound = std::pow(10.0, -1.0/20);
+    for (U rate : rates) {
+        const auto out = audio(rate, ceilingSettings(-1), squareWave(rate, rate));
+        for (float sample : out) CHECK(std::abs(sample) <= bound + 1e-6);
+        const Meter meter = openMeter(rate);
+        CHECK(sm_meter_add(meter.get(), out.data(), U(out.size()/2)) == SM_OK);
+        const Reading reading = readMeter(meter);
+        std::printf("%u Hz ceiling -1 square true peak %.4f dBTP\n", rate, reading.truePeak);
+        CHECK(reading.truePeak <= -0.9f);
+        // Quarter-rate sine: samples peak at -3.01 dBFS, the waveform at
+        // 0 dBTP, so this isolates the true-peak detector from sample gain.
+        {
+            PCM quarter(2*size_t(rate));
+            for (U i = 0; i < rate; ++i) {
+                const float v = float(std::sin(1.5707963267948966*(i%4) + 0.7853981633974483));
+                quarter[2*i] = quarter[2*i+1] = v;
+            }
+            const auto qout = audio(rate, ceilingSettings(-1), quarter);
+            const Meter qmeter = openMeter(rate);
+            CHECK(sm_meter_add(qmeter.get(), qout.data(), U(qout.size()/2)) == SM_OK);
+            const Reading qreading = readMeter(qmeter);
+            std::printf("%u Hz ceiling -1 quarter-sine true peak %.4f dBTP\n", rate, qreading.truePeak);
+            CHECK(qreading.truePeak <= -0.9f);
+        }
+        // Below the ceiling nothing is compressed.
+        const auto quiet = audio(rate, ceilingSettings(-1), PCM(2*size_t(rate/2), 0.1f));
+        const size_t mid = quiet.size()/2;
+        near(quiet[mid], 0.1, 0.001);
+        near(quiet[mid+1], 0.1, 0.001);
+    }
+
+    // Ceiling-level accuracy: a full-scale sine at ceiling -1 dBFS
+    // must land at the ceiling, not double-compressed ~1 dB below it
+    // (the previous absolute-gain detector measured -1.99 dBFS here).
+    for (U rate : rates) {
+        const auto out = audio(rate, ceilingSettings(-1), sineWave(rate, rate, 1000, 1));
+        const double peakDb = 20*std::log10(peakAbs(out, 0, out.size()));
+        std::printf("%u Hz ceiling -1 sine peak %.4f dBFS\n", rate, peakDb);
+        CHECK(peakDb >= -1.2 && peakDb <= -0.9);
+    }
+
+    // A signal below the ceiling (sample and true peaks) must pass
+    // bit-identically at ceiling -1 and at ceiling 0: no overshoot,
+    // no detector gain.
+    for (U rate : rates) {
+        const auto quietSine = sineWave(rate, rate, 1000, std::pow(10.0, -10.0/20));
+        same(audio(rate, ceilingSettings(-1), quietSine),
+             audio(rate, ceilingSettings(0), quietSine));
+        PCM multi(2*size_t(rate));
+        const double freqs[4] = {440, 1244, 3400, 7000};
+        const double phases[4] = {0, 0.7, 1.3, 2.1};
+        for (U i = 0; i < rate; ++i) {
+            double v = 0;
+            for (int k = 0; k < 4; ++k)
+                v += 0.25*std::sin(6.283185307179586*freqs[k]*i/rate + phases[k]);
+            multi[2*i] = multi[2*i+1] = float(v);
+        }
+        const double scale = std::pow(10.0, -10.0/20)/peakAbs(multi, 0, multi.size());
+        for (auto &sample : multi) sample = float(sample*scale);
+        same(audio(rate, ceilingSettings(-1), multi),
+             audio(rate, ceilingSettings(0), multi));
+    }
+
+    // Chunking, layout and reset must not change a bit with the detector on.
+    {
+        auto settings = effects();
+        settings.output_ceiling_db = -1;
+        PCM signal(2*8192);
+        const auto square = squareWave(48000, 8192);
+        const auto sine = sineWave(48000, 8192, 1000, 1);
+        for (size_t i = 0; i < signal.size(); ++i) signal[i] = i%2 ? sine[i] : square[i];
+        auto render = [&](U block, Layout layout, bool dirty) {
+            auto p = open(48000, settings);
+            if (dirty) {
+                Stream d(p, 64);
+                d.push(PCM(200, 2.0f));
+                CHECK(sm_reset(p.get()) == SM_OK);
+            }
+            Stream run(p, block, layout);
+            run.push(signal);
+            run.finish();
+            return run.output;
+        };
+        const PCM reference = render(4096, interleaved, false);
+        same(reference, render(1, planar, false));
+        same(reference, render(333, alternating, false));
+        same(reference, render(4096, interleaved, true));
+    }
+
+    // Switching -6 <-> 0 during playback: reaches the new ceiling within
+    // 50 ms with no click. The click check uses the third-difference metric
+    // of clickFreeSpaces (a raw adjacent-difference limit would flag the
+    // legitimate amplitude rise itself); the falling direction also checks
+    // the literal adjacent-difference bound.
+    for (float from : {-6.0f, 0.0f}) {
+        const float to = from == -6.0f ? 0.0f : -6.0f;
+        auto p = open(48000, ceilingSettings(from));
+        Stream run(p, 333, alternating);
+        const U sw = 48000;
+        const auto input = sineWave(48000, 2*sw, 200, 1);
+        run.push(PCM(input.begin(), input.begin()+2*sw));
+        const size_t at = run.output.size()/2;
+        CHECK(at == sw);
+        const double beforeClick = thirdDiffPeak(run.output, at-4800, at);
+        const double beforeAdj = adjacentPeak(run.output, at-4800, at);
+        const double levelBefore = peakAbs(run.output, 2*(at-4800), 2*at);
+        auto target = ceilingSettings(to);
+        CHECK(sm_set_settings(p.get(), &target) == SM_OK);
+        run.push(PCM(input.begin()+2*sw, input.end()));
+        run.finish();
+        const double fade = (48000*20 + 999)/1000;
+        const double levelAfter = peakAbs(run.output, 2*(at+24000), 2*(at+28800));
+        const double level = std::max(levelBefore, levelAfter);
+        const double switchedClick = thirdDiffPeak(run.output, at-480, at+2880);
+        std::printf("ceiling %g -> %g click %.6g (before %.6g, allowance %.6g)\n",
+            from, to, switchedClick, beforeClick, 8*level/fade);
+        CHECK(switchedClick <= beforeClick + 8*level/fade);
+        if (to < from) {
+            const double switchedAdj = adjacentPeak(run.output, at+1, at+2400);
+            CHECK(switchedAdj <= beforeAdj + 1e-9);
+        }
+        const double peak50 = peakAbs(run.output, 2*(at+1920), 2*(at+2400));
+        std::printf("ceiling %g -> %g peak40-50ms %.6f levelAfter %.6f\n", from, to, peak50, levelAfter);
+        // Falling: the new bound holds within 50 ms (attack is fast).
+        // Rising: the 20 ms ceiling ramp itself completes in that window
+        // and the bound holds throughout, but the main limiter's 50 ms
+        // release brings the level fully back only later (levelAfter).
+        if (to < 0) CHECK(peak50 <= std::pow(10.0, to/20) + 1e-6);
+        else {
+            CHECK(peak50 <= 1.0 + 1e-6 && peak50 >= levelBefore);
+            CHECK(levelAfter >= 0.99);
+        }
+    }
+}
+
 // Reverb space contract, from docs/API.md and the public header only.
 struct Preset { U id; float room, decay, mix; };
 constexpr Preset presets[] = {
@@ -1378,5 +1650,6 @@ int main(int argc, char **argv) {
     else if (!std::strcmp(argv[1], "streaming")) streaming();
     else if (!std::strcmp(argv[1], "sound")) sound();
     else if (!std::strcmp(argv[1], "reverb")) reverb();
+    else if (!std::strcmp(argv[1], "ceiling")) ceiling();
     else return 2;
 }

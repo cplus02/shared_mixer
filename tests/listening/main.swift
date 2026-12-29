@@ -5,7 +5,7 @@ let mode = CommandLine.arguments[1]
 precondition(["off", "rmp", "bs2b"].contains(mode))
 var settings = sm_settings(version: SM_SETTINGS_VERSION,
     eq_db: (0,0,0,0,0,0,0,0,0,0), reverb_mix: 0, width: 1,
-    master_gain: 1, crossfeed: mode == "bs2b" ? 1 : 0)
+    master_gain: 1, crossfeed: mode == "bs2b" ? 1 : 0, output_ceiling_db: 0)
 var mixer: OpaquePointer?
 precondition(sm_create(SM_API_VERSION, 48000, 4096, 0, &settings, &mixer) == SM_OK)
 defer { sm_destroy(mixer) }

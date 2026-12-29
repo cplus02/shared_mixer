@@ -126,6 +126,8 @@ static void playback(uint32_t bypass) {
     const sm_settings flat = SM_SETTINGS_DEFAULT;
     CHECK(sm_create(SM_API_VERSION, rate, capacity, bypass, &flat, &m) == SM_OK && m);
     float pcm[2*capacity] = {};
+    sm_settings lifted = SM_SETTINGS_DEFAULT;
+    lifted.output_ceiling_db = -6;
     counts = {};
     active = true;
     const auto delay = sm_delay_frames(m), tail = sm_max_tail_frames(m);
@@ -140,6 +142,11 @@ static void playback(uint32_t bypass) {
         CHECK(sm_set_reverb_space(m, &hugeSpace) == SM_OK); // during the 20 ms fade
         CHECK(sm_set_settings(m, &flat) == SM_OK);
         CHECK(sm_process_interleaved(m, pcm, 333) == SM_OK);
+        // Ceiling on, mid-ramp change and back: still realtime-safe.
+        CHECK(sm_set_settings(m, &lifted) == SM_OK);
+        CHECK(sm_process_interleaved(m, pcm, 333) == SM_OK);
+        CHECK(sm_set_settings(m, &flat) == SM_OK);
+        CHECK(sm_process_planar(m, pcm, pcm+capacity, 64) == SM_OK);
         for (uint32_t preset = 0; preset <= SM_REVERB_LARGE_HALL; ++preset) {
             sm_reverb_space space;
             float mix;
@@ -157,7 +164,8 @@ static void playback(uint32_t bypass) {
         CHECK(sm_set_settings(m, &flat) == SM_OK);
         uint64_t drained = 0;
         do {
-            CHECK(sm_update_settings(m, drained%666 ? &full : &flat) == SM_OK);
+            CHECK(sm_update_settings(m, drained%999 == 1 ? &lifted :
+                drained%666 ? &full : &flat) == SM_OK);
             CHECK(sm_set_reverb_space(m, drained%666 ? &hugeSpace : &smallSpace) == SM_OK);
             CHECK(sm_drain_interleaved(m, pcm, 333, &written, &done) == SM_OK);
             CHECK(written <= 333 && (done || written == 333));

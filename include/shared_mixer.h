@@ -8,9 +8,9 @@ extern "C" {
 #endif
 
 #define SM_API_VERSION 1u
-#define SM_SETTINGS_VERSION 1u
+#define SM_SETTINGS_VERSION 2u
 /* 0x00MMmmpp. Compare with sm_library_version() to detect a stale binary. */
-#define SM_LIBRARY_VERSION 0x010300u
+#define SM_LIBRARY_VERSION 0x010400u
 
 typedef struct sm_mixer sm_mixer;
 typedef int32_t sm_status;
@@ -31,9 +31,11 @@ typedef struct sm_settings {
     float width;
     float master_gain;
     uint32_t crossfeed;
+    /* v2 */
+    float output_ceiling_db;  /* -6.0 .. 0.0 dBFS; 0.0 (default) equals pre-v2 behaviour */
 } sm_settings;
 
-#define SM_SETTINGS_DEFAULT { SM_SETTINGS_VERSION, { 0.0f }, 0.0f, 1.0f, 1.0f, 0u }
+#define SM_SETTINGS_DEFAULT { SM_SETTINGS_VERSION, { 0.0f }, 0.0f, 1.0f, 1.0f, 0u, 0.0f }
 
 #define SM_REVERB_VERSION 1u
 /* Reverb space. Fill it from a preset, or choose any values for a custom space. */

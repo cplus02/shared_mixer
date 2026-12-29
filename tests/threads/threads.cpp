@@ -21,8 +21,8 @@ struct Config {
 };
 constexpr Config configs[threads] = {
     {44100, 64, full},
-    {48000, 333, {SM_SETTINGS_VERSION, {-6,5,-4,3,-2,1,-1,2,-3,4}, 0.8f, 0.5f, 0.75f, 0}},
-    {96000, 1024, {SM_SETTINGS_VERSION, {0,0,6,0,0,-6,0,0,3,0}, 0.15f, 2.0f, 1.0f, 1}},
+    {48000, 333, {SM_SETTINGS_VERSION, {-6,5,-4,3,-2,1,-1,2,-3,4}, 0.8f, 0.5f, 0.75f, 0, 0.0f}},
+    {96000, 1024, {SM_SETTINGS_VERSION, {0,0,6,0,0,-6,0,0,3,0}, 0.15f, 2.0f, 1.0f, 1, 0.0f}},
     {48000, capacity, SM_SETTINGS_DEFAULT},
 };
 

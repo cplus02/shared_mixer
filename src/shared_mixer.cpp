@@ -18,14 +18,35 @@ using Stereo = std::array<double, 2>;
 static_assert(std::atomic<double>::is_always_lock_free && std::atomic<int>::is_always_lock_free
               && std::atomic<bool>::is_always_lock_free, "STFX needs lock-free parameters");
 
-sm_status validate(const sm_settings *s) {
+struct Settings {
+    std::array<double, 10> eq{};
+    double mix = 0, width = 1, gain = 1;
+    uint32_t crossfeed = 0;
+    double ceilingDb = 0;
+};
+
+sm_status validate(const sm_settings *s, Settings &out) {
     if (!s) return SM_ERR_ARGUMENT;
-    if (s->version != SM_SETTINGS_VERSION) return SM_ERR_VERSION;
+    // Version decides whether the caller's snapshot holds the v2 trailing
+    // field; reading it from a v1 snapshot would be out of bounds.
+    if (s->version != 1 && s->version != 2) return SM_ERR_VERSION;
+    out.ceilingDb = 0;
+    if (s->version == 2) {
+        if (!(s->output_ceiling_db >= -6.0f && s->output_ceiling_db <= 0.0f))
+            return SM_ERR_ARGUMENT;
+        out.ceilingDb = s->output_ceiling_db;
+    }
     for (float db : s->eq_db)
         if (!(db >= -12 && db <= 12)) return SM_ERR_ARGUMENT;
-    return s->reverb_mix >= 0 && s->reverb_mix <= 1 && s->width >= 0 && s->width <= 2
-        && s->master_gain >= 0 && s->master_gain <= 2 && s->crossfeed <= 1
-        ? SM_OK : SM_ERR_ARGUMENT;
+    if (!(s->reverb_mix >= 0 && s->reverb_mix <= 1 && s->width >= 0 && s->width <= 2
+        && s->master_gain >= 0 && s->master_gain <= 2 && s->crossfeed <= 1))
+        return SM_ERR_ARGUMENT;
+    for (int i = 0; i < 10; ++i) out.eq[i] = s->eq_db[i];
+    out.mix = s->reverb_mix;
+    out.width = s->width;
+    out.gain = s->master_gain;
+    out.crossfeed = s->crossfeed;
+    return SM_OK;
 }
 
 sm_status validate(const sm_reverb_space *s) {
@@ -79,6 +100,45 @@ struct Band {
     }
 };
 
+// Structure and parameters mirror ChannelEnvelope in
+// vendor/basics/include/signalsmith-basics/limiter.h (PeakHold + two
+// BoxFilters + released/releaseSlew); we only run it in the oversampled
+// domain, with the same 5 ms attack / 50 ms release / hold 0 values.
+struct TruePeakEnvelope {
+    signalsmith::envelopes::PeakHold<double> peakHold{0};
+    signalsmith::envelopes::BoxFilter<double> smoother1{0}, smoother2{0};
+    double released = 1, releaseSlew = 1;
+    int attack = 0;
+
+    void configure(int attackSamples, double slew) {
+        attack = attackSamples;
+        peakHold.resize(attackSamples);
+        smoother1.resize(attackSamples + 1);
+        smoother2.resize(1);
+        peakHold.set(attackSamples);
+        smoother1.set(attackSamples + 1);
+        smoother2.set(1);
+        releaseSlew = slew;
+        reset();
+    }
+    void reset() {
+        // PeakHold::reset preserves its current length; normalize first so a
+        // fresh and a previously used instance start alike (as sm_mixer does
+        // for the main limiter).
+        peakHold.set(attack);
+        peakHold.reset(-1.0);
+        smoother1.reset(1.0);
+        smoother2.reset(1.0);
+        released = 1;
+    }
+    double operator()(double maxGain) {
+        double gain = -peakHold(-maxGain);
+        released += (gain - released)*releaseSlew;
+        released = std::min(gain, released);
+        return smoother1(smoother2(released));
+    }
+};
+
 // On arm64 STFX's StopDenormals saves the modified FPCR. Restore the caller's
 // original register even on an early fault return.
 struct AudioScope {
@@ -103,6 +163,16 @@ struct sm_mixer {
     Band bands[10];
     Ramp wet, width, feed, gain;
     Ramp track{1, 1};
+    Ramp ceiling{1, 1};
+    bool truePeakOn = false, tpRunning = false;
+    double ceilingBlend = 0, ceilingBlendFrom = 0, ceilingFrom = 1;
+    int tpFactor = 4, tpHistLen = 13, tpAttack = 0;
+    int tpPos = 0;
+    std::array<double, 49> tpCoeff{};
+    std::array<std::array<double, 25>, 2> tpHistory{};
+    // One envelope is enough: the linked channels feed it identical
+    // input (see truePeakStep), so a second instance would only repeat it.
+    TruePeakEnvelope tpEnv;
     signalsmith::basics::ReverbDouble room;
     signalsmith::basics::LimiterDouble limiter;
     std::unique_ptr<t_bs2bd, decltype(&bs2b_close)> phones{bs2b_open(), bs2b_close};
@@ -127,6 +197,29 @@ struct sm_mixer {
         if (!room.configure(rate, 1) || !limiter.configure(rate, 1)) return false;
         delay = raw ? 0 : limiter.latencySamples();
         tail = raw ? 0 : rate*4;
+        // True-peak detector: coefficients computed once here (libebur128
+        // interp_create formula, 49 taps), fixed-size state, no later
+        // allocation. 4x below 96 kHz, 2x at 96 kHz, as in sm_meter_read.
+        tpFactor = rate < 96000 ? 4 : 2;
+        tpHistLen = (49 + tpFactor - 1)/tpFactor;
+        {
+            constexpr double pi = 3.14159265358979323846;
+            for (int j = 0; j < 49; ++j) {
+                double m = j - (49 - 1)/2.0;
+                double c = std::abs(m) < 1e-6 ? 1.0
+                    : std::sin(m*pi/tpFactor)/(m*pi/tpFactor);
+                c *= 0.5*(1 - std::cos(2*pi*j/(49 - 1))); // Hann window
+                tpCoeff[j] = c;
+            }
+        }
+        tpAttack = int((uint64_t(rate)*uint64_t(tpFactor)*5 + 999)/1000);
+        {
+            const double releaseSamples = double(rate)*tpFactor*50/1000;
+            constexpr double ln2 = 0.69314718056; // as in vendor limiter
+            const double slew = ln2/(releaseSamples + ln2);
+            tpEnv.configure(tpAttack, slew);
+        }
+        clearTruePeak();
         for (int i = 0; i < 10; ++i) bands[i].frequency = 31.25*(1 << i)/rate;
         return raw || delay == (rate + 199)/200;
     }
@@ -141,15 +234,105 @@ struct sm_mixer {
         return std::max(rate*15/100, static_cast<uint32_t>(rate*double(room.roomMs)*1.875/1000));
     }
 
-    void settings(const sm_settings &s, uint32_t length) {
-        for (int i = 0; i < 10; ++i) {
-            bands[i].db.set(s.eq_db[i], length);
-            bands[i].active.set(s.eq_db[i] != 0, length);
+    void clearTruePeak() {
+        for (auto &h : tpHistory) h.fill(0);
+        tpPos = 0;
+        tpEnv.reset();
+    }
+
+    // One base-rate frame of the pre-limiter (scaled) signal. Fills gains
+    // with the detector gains to apply to the limiter output now. Timing:
+    // the envelope's box smoothing already spans the lookahead (attack ==
+    // limiter delay, as in the vendor limiter, whose envelope output at
+    // step t is applied to the sample emitted at t), and the interpolation
+    // filter's group delay D only makes the fully-smoothed gain available
+    // D steps after emission, at ~97% of its drop. Delaying the smoothed
+    // gain by a further delay-D steps would double-count the attack
+    // window and miss the first ~5 ms of any onset (the extra-ring
+    // experiment was measured with the earlier absolute-gain detector;
+    // without the ring this detector measures -0.98 dBTP on the same
+    // whole-stream square wave at ceiling -1 dBFS). No ring.
+    void truePeakStep(const Stereo &x, Stereo &gains) {
+        for (int c = 0; c < 2; ++c) tpHistory[c][tpPos] = x[c];
+        int center = tpPos - 24/tpFactor;
+        if (center < 0) center += tpHistLen;
+        const int next = center + 1 == tpHistLen ? 0 : center + 1;
+        double perBase[2] = {1, 1};
+        // flooredBase[c] is max(1, base) for channel c (see the base
+        // explanation below); base brackets this frame's oversampled
+        // points and does not depend on the subframe f, so compute it
+        // once here instead of once per subframe.
+        double flooredBase[2];
+        for (int c = 0; c < 2; ++c) {
+            const double base = std::max(std::abs(tpHistory[c][center]),
+                                         std::abs(tpHistory[c][next]));
+            flooredBase[c] = std::max(1.0, base);
         }
-        wet.set(s.reverb_mix, length);
+        for (int f = 0; f < tpFactor; ++f) {
+            double raw[2];
+            for (int c = 0; c < 2; ++c) {
+                double acc = 0;
+                for (int j = f; j < 49; j += tpFactor) {
+                    int idx = tpPos - j/tpFactor;
+                    if (idx < 0) idx += tpHistLen;
+                    acc += tpCoeff[j]*tpHistory[c][idx];
+                }
+                // Relative gain only: the main limiter already brings
+                // the sample peak to 1 in this pre-scaled domain (the
+                // ceiling c after the post-scale), so the detector
+                // only has to supply samplePeak/truePeak on top of it.
+                // The product is 1/truePeak; the old absolute form
+                // 1/truePeak here double-compressed at the ceiling
+                // (a full-scale sine at ceiling -1 dBFS measured
+                // -1.99 dBFS). Where |acc| < base (interpolation
+                // ripple valleys) the ratio exceeds 1 and is clamped.
+                // base is the sample peak bracketing this
+                // oversampled point: the subframes are centred
+                // (49-1)/2/tpFactor steps behind the current input
+                // (the interpolation filter's group delay) and
+                // cover the interval up to the next base sample, so
+                // the larger of those two samples is the peak the
+                // limiter acts on for this point. Pairing acc with
+                // the current x[c] misaligns by the group delay,
+                // and with the left sample alone it fires on every
+                // rising edge (measured: 12 kHz sine at ceiling
+                // -6 dBFS came out at -11.3 dBFS instead of -6).
+                raw[c] = std::min(1.0,
+                    flooredBase[c]/std::max(1.0, std::abs(acc)));
+            }
+            const double linked = std::min(raw[0], raw[1]); // linkChannels = 1
+            // Both channels feed the envelope the identical linked
+            // sequence, so a single step serves both channels.
+            const double out = tpEnv(linked);
+            if (out < perBase[0]) perBase[0] = out;
+            if (out < perBase[1]) perBase[1] = out;
+        }
+        if (++tpPos == tpHistLen) tpPos = 0;
+        gains[0] = perBase[0];
+        gains[1] = perBase[1];
+    }
+
+    void settings(const Settings &s, uint32_t length) {
+        for (int i = 0; i < 10; ++i) {
+            bands[i].db.set(s.eq[i], length);
+            bands[i].active.set(s.eq[i] != 0, length);
+        }
+        wet.set(s.mix, length);
         width.set(s.width, length);
         feed.set(s.crossfeed, length);
-        gain.set(s.master_gain, length);
+        gain.set(s.gain, length);
+        // Ceiling ramp runs 20 ms; detector keys off the target, not the
+        // ramp's current value, so it is already measuring during a fade in.
+        // The detector gain itself is blended in/out over the same ramp
+        // (ceilingBlend): switching it on/off abruptly would step the
+        // post gain by 1/g at the switch moment, clicking on loud signals.
+        ceilingFrom = ceiling.value;
+        ceilingBlendFrom = ceilingBlend;
+        ceiling.set(std::pow(10.0, s.ceilingDb/20), length ? (rate*20 + 999)/1000 : 0);
+        const bool on = s.ceilingDb < 0;
+        if (on && !truePeakOn && !tpRunning) clearTruePeak();
+        truePeakOn = on;
+        if (!length) ceilingBlend = ceilingBlendFrom = on ? 1 : 0;
     }
 
     void reset() {
@@ -162,13 +345,17 @@ struct sm_mixer {
             b.configure();
             for (auto &f : b.filter) f.reset();
         }
-        for (Ramp *r : {&wet, &width, &feed, &gain, &track}) r->set(r->target, 0);
+        for (Ramp *r : {&wet, &width, &feed, &gain, &track, &ceiling}) r->set(r->target, 0);
+        ceilingBlend = ceilingBlendFrom = truePeakOn ? 1 : 0;
+        ceilingFrom = ceiling.value;
+        tpRunning = truePeakOn;
         room.reset();
         bs2b_clear(phones.get());
         // PeakHold::reset preserves its current length. Normalize before
         // resetting so a fresh and a previously used instance start alike.
         for (auto &e : limiter.channelEnvelopes) e.peakHold.set(delay);
         limiter.reset();
+        clearTruePeak();
     }
 
     bool done() const {
@@ -216,11 +403,41 @@ struct sm_mixer {
             if ((!mix && !wet.target) || (!gain.value && !gain.target)) roomHold = 0;
             else if (peak(x) > 5e-6) roomHold = quiet;
         }
+        // Ceiling: pre-scale by 1/c, post-scale by c (limiter outputLimit
+        // stays 1.0), detector gain from the oversampled domain blended in
+        // over the ramp. At c == 1 with no detector target the whole
+        // segment is skipped, keeping the default path identical.
+        const double c = ceiling.tick();
+        if (!ceiling.left) ceilingBlend = truePeakOn ? 1 : 0;
+        else {
+            const double denom = ceiling.target - ceilingFrom;
+            double frac = denom ? (c - ceilingFrom)/denom : 1;
+            if (frac < 0) frac = 0;
+            if (frac > 1) frac = 1;
+            ceilingBlend = ceilingBlendFrom +
+                ((truePeakOn ? 1 : 0) - ceilingBlendFrom)*frac;
+        }
+        const bool active = truePeakOn || c != 1.0 || ceilingBlend != 0;
+        Stereo gains{1, 1};
+        if (active) {
+            x[0] /= c;
+            x[1] /= c;
+            Stereo detected;
+            truePeakStep(x, detected);
+            gains[0] = 1 - (1 - detected[0])*ceilingBlend;
+            gains[1] = 1 - (1 - detected[1])*ceilingBlend;
+            tpRunning = true;
+        } else tpRunning = false;
         double *out[] = {&x[0], &x[1]};
         limiter.process(out, 1);
+        if (active) {
+            x[0] *= c*gains[0];
+            x[1] *= c*gains[1];
+        }
         if (!std::isfinite(x[0]) || !std::isfinite(x[1])) return false;
-        left = static_cast<float>(std::clamp(x[0], -1., 1.));
-        right = static_cast<float>(std::clamp(x[1], -1., 1.));
+        const double bound = active ? c : 1.0;
+        left = static_cast<float>(std::clamp(x[0], -bound, bound));
+        right = static_cast<float>(std::clamp(x[1], -bound, bound));
         return true;
     }
 };
@@ -375,14 +592,15 @@ sm_status sm_create(uint32_t version, uint32_t rate, uint32_t frames, uint32_t b
     if (!out) return SM_ERR_ARGUMENT;
     *out = nullptr;
     if (version != SM_API_VERSION) return SM_ERR_VERSION;
-    if (auto status = validate(initial)) return status;
+    Settings initialSettings;
+    if (auto status = validate(initial, initialSettings)) return status;
     if (!supportedRate(rate) ||
         !frames || frames > 65536 || bypass > 1) return SM_ERR_ARGUMENT;
     try {
         auto m = std::make_unique<sm_mixer>();
         if (!m->phones) return SM_ERR_MEMORY;
         if (!m->prepare(rate, frames, bypass)) return SM_ERR_FAULT;
-        m->settings(*initial, 0);
+        m->settings(initialSettings, 0);
         m->reset();
         *out = m.release();
         return SM_OK;
@@ -400,10 +618,11 @@ uint32_t sm_max_tail_frames(const sm_mixer *m) { return m ? m->tail : 0; }
 
 static sm_status retarget(sm_mixer *m, const sm_settings *s, bool whileDraining) {
     if (!m) return SM_ERR_ARGUMENT;
-    if (auto status = validate(s)) return status;
+    Settings targetSettings;
+    if (auto status = validate(s, targetSettings)) return status;
     if (m->fault) return SM_ERR_FAULT;
     if (m->draining && !whileDraining) return SM_ERR_STATE;
-    m->settings(*s, (m->rate + 99)/100);
+    m->settings(targetSettings, (m->rate + 99)/100);
     return SM_OK;
 }
 

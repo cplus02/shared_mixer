@@ -4,10 +4,10 @@ let planar = CommandLine.arguments[1] == "planar"
 let block = Int(CommandLine.arguments[2])!
 var initial = sm_settings(version: SM_SETTINGS_VERSION,
     eq_db: (3,-2,1,-4,5,-3,2,-1,4,-5), reverb_mix: 0.375,
-    width: 1.5, master_gain: 1.25, crossfeed: 1)
+    width: 1.5, master_gain: 1.25, crossfeed: 1, output_ceiling_db: 0)
 var changed = sm_settings(version: SM_SETTINGS_VERSION,
     eq_db: (-1,4,-3,2,-5,1,-4,3,-2,5), reverb_mix: 0.125,
-    width: 0.75, master_gain: 0.625, crossfeed: 0)
+    width: 0.75, master_gain: 0.625, crossfeed: 0, output_ceiling_db: 0)
 
 func check(_ status: sm_status, line: Int = #line) {
     precondition(status == SM_OK, "line \(line): status \(status)")

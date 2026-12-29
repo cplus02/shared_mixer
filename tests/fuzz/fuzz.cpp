@@ -89,6 +89,7 @@ sm_settings validSettings(Rng &r) {
     s.width = field(r, 0, 2, 1);
     s.master_gain = field(r, 0, 2, 1);
     s.crossfeed = r.below(2);
+    s.output_ceiling_db = field(r, -6, 0, 0);
     return s;
 }
 
@@ -153,18 +154,19 @@ Event makeEvent(Rng &r, Kind kind, U maxProcess) {
         if (what == 0) {
             e.null = true;
         } else if (what <= 2) {
-            const U versions[] = {0, 2, UINT32_MAX};
+            const U versions[] = {0, 3, UINT32_MAX};
             e.snapshot.version = versions[r.below(3)];
             if (r.one(2)) e.snapshot.width = nanValue;
             e.expected = SM_ERR_VERSION;
         } else if (what == 3) {
             e.snapshot.crossfeed = r.one(2) ? 2 : UINT32_MAX;
         } else {
-            const U i = r.below(13);
+            const U i = r.below(14);
             auto &s = e.snapshot;
-            float &x = i < 10 ? s.eq_db[i] : i == 10 ? s.reverb_mix : i == 11 ? s.width : s.master_gain;
-            const float low = i < 10 ? -12.f : 0.f;
-            const float high = i < 10 ? 12.f : i == 10 ? 1.f : 2.f;
+            float &x = i < 10 ? s.eq_db[i] : i == 10 ? s.reverb_mix : i == 11 ? s.width :
+                i == 12 ? s.master_gain : s.output_ceiling_db;
+            const float low = i < 10 ? -12.f : i == 13 ? -6.f : 0.f;
+            const float high = i < 10 ? 12.f : i == 10 ? 1.f : i == 13 ? 0.f : 2.f;
             x = outside(r, low, high);
         }
     } else if (kind == space || kind == drainSpace) {
